@@ -32,6 +32,31 @@ Automatic sync is intentionally not enabled. The same application operations are
 
 The app loads `.env` only when a process environment variable with the same name is not already set. Use a shell or deployment environment variable to override local settings.
 
+## Run with Docker
+
+Docker Compose is the recommended way to try the app. Docker builds the .NET 11 image and installs `ffprobe` in the runtime container. Your local `.env` is passed to the container but is excluded from the Docker build context and image.
+
+1. Copy `.env.example` to `.env` and fill in the Nuvio and AIOStreams settings.
+2. If your host user/group IDs are not `1000`, set `LOCAL_UID` and `LOCAL_GID` in `.env` to the output of `id -u` and `id -g`. This keeps files created in the mounted data directory owned by your user.
+3. Build and start the container:
+
+   ```sh
+   mkdir -p data/media/movies data/staging data/state
+   docker compose up --build -d
+   ```
+
+4. Open <http://localhost:5082>. The port is bound to localhost only because the app does not have user authentication yet.
+
+Movies, staging files, and the managed-file registry are persisted under `./data`, mounted at `/app/data` inside the container. Compose overrides the media paths to container paths; the host media directory remains `./data/media/movies`.
+
+To see container logs, run `docker compose logs -f`. Stop the app with `docker compose down`; your data remains under `./data`.
+
+### VS Code tasks and Ctrl+B
+
+The default VS Code build task **Docker: Build and run Nuvio Downloader** creates the local data directories, then runs `docker compose up --build -d`. Run it with **Ctrl+Shift+B**, or use the command palette and choose **Tasks: Run Build Task**. The **Docker: Stop Nuvio Downloader** task runs `docker compose down`.
+
+This workspace task also sets **Ctrl+B** as your personal VS Code shortcut for **Tasks: Run Build Task**. It overrides VS Code's default Ctrl+B sidebar toggle; change or remove that shortcut in Keyboard Shortcuts if you prefer the sidebar behavior.
+
 ## Current behavior and safety
 
 - The Movies page loads Nuvio's saved library and filters it to movies.

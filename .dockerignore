@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+.vscode
+data
+**/bin
+**/obj
+tests
+README.md
+TODO.md
+API_DISCOVERY.md

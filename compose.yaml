@@ -1,0 +1,21 @@
+services:
+  nuvio-downloader:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nuvio-downloader:local
+    container_name: nuvio-downloader
+    restart: unless-stopped
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    env_file:
+      - .env
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      MEDIA_ROOT: /app/data/media/movies
+      DOWNLOAD_STAGING_ROOT: /app/data/staging
+      APP_STATE_DIR: /app/data/state
+      FFPROBE_PATH: ffprobe
+    ports:
+      - "127.0.0.1:${HOST_PORT:-5082}:8080"
+    volumes:
+      - ./data:/app/data
