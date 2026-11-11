@@ -1,0 +1,61 @@
+using NuvioDownloader.Application.Movies;
+using NuvioDownloader.Core.Abstractions;
+using NuvioDownloader.Core.Downloads;
+using NuvioDownloader.Core.Movies;
+using NuvioDownloader.Core.Storage;
+
+namespace NuvioDownloader.Tests;
+
+public sealed class MovieLibraryServiceTests
+{
+    [Fact]
+    public async Task GetMoviesAsync_SortsNewestFirstAndMergesManagedCopies()
+    {
+        var newest = Movie("tt-new", DateTimeOffset.UtcNow);
+        var older = Movie("tt-old", DateTimeOffset.UtcNow.AddDays(-1));
+        var managed = new ManagedMovieFile(
+            older.ContentId,
+            older.Title,
+            "Old Movie [tt-old].mkv",
+            "/media/Old Movie [tt-old].mkv",
+            123,
+            DateTimeOffset.UtcNow,
+            DateTime.UtcNow,
+            true);
+        var service = new MovieLibraryService(
+            new FakeNuvioLibraryClient([older, newest]),
+            new FakeStorage([managed]));
+
+        var result = await service.GetMoviesAsync();
+
+        Assert.Equal([newest, older], result.Select(item => item.Movie));
+        Assert.Null(result[0].ManagedFile);
+        Assert.Equal(managed, result[1].ManagedFile);
+    }
+
+    private static SavedMovie Movie(string id, DateTimeOffset addedAt) =>
+        new(id, id, id, "2026", addedAt, null, null);
+
+    private sealed class FakeNuvioLibraryClient(IReadOnlyList<SavedMovie> movies) : INuvioLibraryClient
+    {
+        public Task<IReadOnlyList<SavedMovie>> GetSavedMoviesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(movies);
+    }
+
+    private sealed class FakeStorage(IReadOnlyList<ManagedMovieFile> files) : IManagedMovieStorage
+    {
+        public Task<StorageSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new StorageSnapshot("/media", 1000, 900, files.Sum(file => file.SizeBytes), files.Count, 1000, 900, true));
+
+        public Task<IReadOnlyList<ManagedMovieFile>> GetManagedMoviesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(files);
+
+        public string CreateStagingPath(string contentId) => throw new NotSupportedException();
+
+        public Task<ManagedMovieFile> PublishAsync(SavedMovie movie, DownloadCandidate candidate, string stagingPath, long sizeBytes, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task DeleteManagedMovieAsync(string contentId, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+}

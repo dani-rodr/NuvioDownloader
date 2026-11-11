@@ -1,0 +1,337 @@
+@page "/"
+@rendermode InteractiveServer
+@implements IAsyncDisposable
+
+<PageTitle>Saved movies</PageTitle>
+
+<div class="movies-page">
+    <header class="page-heading">
+        <div>
+            <p class="eyebrow">NUVIO LIBRARY</p>
+            <h1>Saved movies</h1>
+            <p class="muted">Download a saved movie to this machine. Downloads are never started automatically.</p>
+        </div>
+        <button class="btn btn-primary refresh-button" @onclick="RefreshAsync" disabled="@_loading">
+            @if (_loading)
+            {
+                <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
+                <span>Refreshing…</span>
+            }
+            else
+            {
+                <span>Refresh library</span>
+            }
+        </button>
+    </header>
+
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger" role="alert">
+            <strong>Could not load the movie library.</strong> @_error
+            <div class="small mt-1">Check the Nuvio settings in your local .env file, then try refreshing.</div>
+        </div>
+    }
+
+    @if (_storage is not null)
+    {
+        <section class="storage-card" aria-label="Media storage">
+            <div class="storage-heading">
+                <div>
+                    <p class="eyebrow">LOCAL STORAGE</p>
+                    <h2>Media disk</h2>
+                </div>
+                <span class="storage-path" title="Configured media root">@_storage.MediaRoot</span>
+            </div>
+            <div class="storage-metrics">
+                <div><span class="metric-label">Free</span><strong>@FormatBytes(_storage.AvailableBytes)</strong></div>
+                <div><span class="metric-label">Managed by app</span><strong>@FormatBytes(_storage.ManagedBytes)</strong></div>
+                <div><span class="metric-label">Managed movies</span><strong>@_storage.ManagedMovieCount</strong></div>
+                <div><span class="metric-label">Capacity</span><strong>@FormatBytes(_storage.TotalBytes)</strong></div>
+            </div>
+            <div class="progress storage-progress" role="progressbar" aria-label="Disk space used">
+                <div class="progress-bar" style="width: @StorageUsedPercent%"></div>
+            </div>
+        </section>
+    }
+
+    <div class="list-toolbar">
+        <div>
+            <h2>Your movies <span class="count-pill">@_movies.Count</span></h2>
+            <span class="muted small">Newest saved first</span>
+        </div>
+        @if (_lastRefresh is not null)
+        {
+            <span class="muted small">Updated @_lastRefresh.Value.ToLocalTime().ToString("g")</span>
+        }
+    </div>
+
+    @if (_loading && _movies.Count == 0)
+    {
+        <div class="empty-state"><span class="spinner-border" aria-hidden="true"></span><span>Loading Nuvio library…</span></div>
+    }
+    else if (_movies.Count == 0 && _error is null)
+    {
+        <div class="empty-state">No saved movies were found in this Nuvio profile.</div>
+    }
+    else
+    {
+        <div class="movie-list">
+            @foreach (var item in _movies)
+            {
+                var job = JobFor(item.Movie.ContentId);
+                <article class="movie-row" @key="item.Movie.ContentId">
+                    <div class="movie-poster">
+                        @if (!string.IsNullOrWhiteSpace(item.Movie.PosterUrl))
+                        {
+                            <img src="@item.Movie.PosterUrl" alt="" loading="lazy" />
+                        }
+                        else
+                        {
+                            <span aria-hidden="true">▶</span>
+                        }
+                    </div>
+                    <div class="movie-info">
+                        <h3>@item.Movie.Title</h3>
+                        <div class="movie-meta">
+                            @if (!string.IsNullOrWhiteSpace(item.Movie.ReleaseInfo))
+                            {
+                                <span>@item.Movie.ReleaseInfo</span>
+                                <span class="meta-separator">·</span>
+                            }
+                            <span>Saved @item.Movie.AddedAt.ToLocalTime().ToString("d")</span>
+                        </div>
+                        @if (job?.Status is DownloadStatus.Downloading or DownloadStatus.Validating)
+                        {
+                            <div class="download-progress">
+                                <div class="progress" role="progressbar" aria-valuenow="@ProgressPercent(job)" aria-valuemin="0" aria-valuemax="100">
+                                    <div class="progress-bar" style="width: @ProgressPercent(job)%"></div>
+                                </div>
+                                <span>@FormatBytes(job.BytesReceived) / @(job.TotalBytes is null ? "?" : FormatBytes(job.TotalBytes.Value))</span>
+                            </div>
+                        }
+                        @if (job?.Error is not null)
+                        {
+                            <p class="row-error">@job.Error</p>
+                        }
+                    </div>
+                    <div class="movie-status">
+                        @if (item.ManagedFile is not null)
+                        {
+                            <span class="status-badge @(item.ManagedFile.IsPresent ? "status-ready" : "status-error")">@(item.ManagedFile.IsPresent ? "Available" : "Missing")</span>
+                            <span class="muted small">@FormatBytes(item.ManagedFile.SizeBytes)</span>
+                            <span class="muted small text-truncate" title="@item.ManagedFile.FileName">@item.ManagedFile.FileName</span>
+                        }
+                        else
+                        {
+                            <span class="status-badge @StatusClass(job)">@StatusText(job)</span>
+                        }
+                    </div>
+                    <div class="movie-actions">
+                        @if (item.ManagedFile is not null)
+                        {
+                            <button class="btn btn-outline-danger btn-sm" @onclick="() => DeleteAsync(item.Movie)">@(item.ManagedFile.IsPresent ? "Delete local" : "Remove record")</button>
+                        }
+                        else if (job?.Status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
+                        {
+                            <button class="btn btn-outline-secondary btn-sm" @onclick="() => CancelAsync(item.Movie.ContentId)">Cancel</button>
+                        }
+                        else
+                        {
+                            <button class="btn btn-primary btn-sm" @onclick="() => DownloadAsync(item.Movie)">@(job?.Status is DownloadStatus.NoSources or DownloadStatus.Failed or DownloadStatus.Cancelled ? "Retry" : "Download")</button>
+                        }
+                    </div>
+                </article>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Inject] private MovieLibraryService Library { get; set; } = default!;
+    [Inject] private IManagedMovieStorage Storage { get; set; } = default!;
+    [Inject] private IDownloadCoordinator Downloads { get; set; } = default!;
+    [Inject] private IJSRuntime JavaScript { get; set; } = default!;
+
+    private IReadOnlyList<MovieLibraryItem> _movies = [];
+    private StorageSnapshot? _storage;
+    private IReadOnlyList<DownloadJobSnapshot> _jobs = [];
+    private bool _loading;
+    private string? _error;
+    private DateTimeOffset? _lastRefresh;
+    private readonly CancellationTokenSource _lifetime = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAsync();
+        _ = PollJobsAsync(_lifetime.Token);
+    }
+
+    private async Task RefreshAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            _movies = await Library.GetMoviesAsync(_lifetime.Token);
+            _storage = await Storage.GetSnapshotAsync(_lifetime.Token);
+            _lastRefresh = DateTimeOffset.UtcNow;
+        }
+        catch (Exception exception)
+        {
+            _error = SafeMessage(exception);
+        }
+        finally
+        {
+            _jobs = Downloads.GetJobs();
+            _loading = false;
+        }
+    }
+
+    private async Task DownloadAsync(SavedMovie movie)
+    {
+        try
+        {
+            await Downloads.QueueAsync(movie, _lifetime.Token);
+            _jobs = Downloads.GetJobs();
+        }
+        catch (Exception exception)
+        {
+            _error = SafeMessage(exception);
+        }
+    }
+
+    private async Task CancelAsync(string contentId)
+    {
+        await Downloads.CancelAsync(contentId, _lifetime.Token);
+        _jobs = Downloads.GetJobs();
+    }
+
+    private async Task DeleteAsync(SavedMovie movie)
+    {
+        bool confirmed;
+        try
+        {
+            confirmed = await JavaScript.InvokeAsync<bool>("confirm", $"Delete the managed local copy of {movie.Title}? This will not remove it from Nuvio.");
+        }
+        catch (JSDisconnectedException)
+        {
+            return;
+        }
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            await Storage.DeleteManagedMovieAsync(movie.ContentId, _lifetime.Token);
+            await RefreshAsync();
+        }
+        catch (Exception exception)
+        {
+            _error = SafeMessage(exception);
+        }
+    }
+
+    private async Task PollJobsAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                await InvokeAsync(() =>
+                {
+                    _jobs = Downloads.GetJobs();
+                    StateHasChanged();
+                });
+                await RefreshLocalStateAsync(cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task RefreshLocalStateAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var managed = await Storage.GetManagedMoviesAsync(cancellationToken);
+            var managedById = managed.ToDictionary(file => file.ContentId, StringComparer.OrdinalIgnoreCase);
+            _movies = _movies
+                .Select(item => new MovieLibraryItem(item.Movie, managedById.GetValueOrDefault(item.Movie.ContentId)))
+                .ToArray();
+            _storage = await Storage.GetSnapshotAsync(cancellationToken);
+            _jobs = Downloads.GetJobs();
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch
+        {
+            // Keep the last successfully rendered library and storage snapshot on transient local I/O errors.
+        }
+    }
+
+    private DownloadJobSnapshot? JobFor(string contentId) =>
+        _jobs.FirstOrDefault(job => string.Equals(job.ContentId, contentId, StringComparison.OrdinalIgnoreCase));
+
+    private static string StatusText(DownloadJobSnapshot? job) => job?.Status switch
+    {
+        DownloadStatus.Queued => "Queued",
+        DownloadStatus.Searching => "Finding source",
+        DownloadStatus.Downloading => "Downloading",
+        DownloadStatus.Validating => "Validating file",
+        DownloadStatus.NoSources => "No cached source",
+        DownloadStatus.Failed => "Failed",
+        DownloadStatus.Cancelled => "Cancelled",
+        _ => "Not downloaded"
+    };
+
+    private static string StatusClass(DownloadJobSnapshot? job) => job?.Status switch
+    {
+        DownloadStatus.Downloading or DownloadStatus.Searching or DownloadStatus.Queued or DownloadStatus.Validating => "status-active",
+        DownloadStatus.NoSources => "status-muted",
+        DownloadStatus.Failed => "status-error",
+        _ => "status-muted"
+    };
+
+    private static int ProgressPercent(DownloadJobSnapshot job) =>
+        job.TotalBytes is > 0 ? (int)Math.Clamp(job.BytesReceived * 100d / job.TotalBytes.Value, 0, 100) : 0;
+
+    private int StorageUsedPercent => _storage is { TotalBytes: > 0 }
+        ? (int)Math.Clamp((_storage.TotalBytes - _storage.AvailableBytes) * 100d / _storage.TotalBytes, 0, 100)
+        : 0;
+
+    private static string FormatBytes(long value)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        var size = (double)Math.Max(0, value);
+        var unit = 0;
+        while (size >= 1024 && unit < units.Length - 1)
+        {
+            size /= 1024;
+            unit++;
+        }
+        return $"{size:0.##} {units[unit]}";
+    }
+
+    private static string SafeMessage(Exception exception) => exception switch
+    {
+        HttpRequestException requestException when requestException.StatusCode is not null =>
+            $"A service returned HTTP {(int)requestException.StatusCode.Value}.",
+        HttpRequestException => "A configured service could not be reached.",
+        InvalidOperationException => exception.Message,
+        IOException => exception.Message,
+        _ => "The operation failed. Check local configuration and application logs."
+    };
+
+    public ValueTask DisposeAsync()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

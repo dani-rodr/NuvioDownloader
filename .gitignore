@@ -1,0 +1,28 @@
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# .NET build output
+bin/
+obj/
+[Oo]ut/
+[Ll]og/
+
+# Local state, databases, media staging, and IDE files
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+downloads/
+/data/
+*.partial
+.vs/
+.vscode/
+*.user
+*.suo
+
+# OS files
+.DS_Store
+Thumbs.db

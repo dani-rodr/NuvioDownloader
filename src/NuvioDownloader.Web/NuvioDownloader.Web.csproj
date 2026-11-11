@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <ItemGroup>
+    <ProjectReference Include="..\NuvioDownloader.Application\NuvioDownloader.Application.csproj" />
+    <ProjectReference Include="..\NuvioDownloader.Infrastructure\NuvioDownloader.Infrastructure.csproj" />
+    <ProjectReference Include="..\NuvioDownloader.Core\NuvioDownloader.Core.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
+  </PropertyGroup>
+
+</Project>
