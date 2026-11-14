@@ -30,6 +30,7 @@
 - [x] Rename the library page to Movies and add Settings/Logs navigation.
 - [x] Add env-only administrator login credentials and reject login over untrusted HTTP.
 - [x] Add exact-IP, one-hop forwarded-header trust for the Cloudflared HTTPS origin; ignore spoofed headers from untrusted peers.
+- [x] Add versioned persistent update preferences with automatic updates defaulting off and fail-closed handling of corrupt settings.
 - [ ] Configure the actual Home Assistant connector source IP and verify the Cloudflare Access-protected route; add the write-only integration credential editor and protected credential-to-env update path.
 - [ ] Add scheduled/manual image update checks, configurable frequency, opt-in idle-only application, and rollback.
 - [x] Add explicit source preview and estimated download-size column.

@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NuvioDownloader.Core.Abstractions;
 using NuvioDownloader.Core.Logging;
+using NuvioDownloader.Core.Settings;
 using NuvioDownloader.Infrastructure.Configuration;
 using NuvioDownloader.Infrastructure.Downloads;
 using NuvioDownloader.Infrastructure.Logging;
@@ -72,6 +73,7 @@ public static class DependencyInjection
         services.AddSingleton<IApplicationEventLog>(provider => new JsonlApplicationEventLog(
             configuration["APP_STATE_DIR"] ?? "./data/state",
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<JsonlApplicationEventLog>>()));
+        services.AddSingleton<IApplicationSettingsStore, JsonFileApplicationSettingsStore>();
         services.AddSingleton<DownloadCoordinator>();
         services.AddSingleton<IDownloadCoordinator>(provider => provider.GetRequiredService<DownloadCoordinator>());
         services.AddHostedService(provider => provider.GetRequiredService<DownloadCoordinator>());

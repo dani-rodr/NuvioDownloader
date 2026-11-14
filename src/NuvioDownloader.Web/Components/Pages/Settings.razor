@@ -1,6 +1,8 @@
 @page "/settings"
 @rendermode InteractiveServer
 @attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
+@inject IConfiguration Configuration
+@inject NuvioDownloader.Core.Settings.IApplicationSettingsStore SettingsStore
 
 <PageTitle>Settings</PageTitle>
 
@@ -19,13 +21,53 @@
     <section class="card mb-3">
         <div class="card-body">
             <h2 class="h5">Credentials</h2>
-            <p class="mb-0">Nuvio, AIOStreams, Jellyfin, and Home Assistant credentials will be write-only here. Existing values will not be displayed.</p>
+            <p>Nuvio, AIOStreams, Jellyfin, and Home Assistant credentials will be write-only here. Existing values are never displayed.</p>
+            <ul class="list-unstyled mb-0">
+                <li>Nuvio: @Configured("NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY")</li>
+                <li>AIOStreams: @Configured("AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD")</li>
+                <li>Jellyfin: @Configured("JELLYFIN_API_KEY")</li>
+                <li>Home Assistant: @Configured("HOME_ASSISTANT_API_KEY")</li>
+            </ul>
+            <p class="small text-body-secondary mt-2 mb-0">Credential entry is unavailable until the restricted LXC configuration helper and maintenance drain are installed.</p>
         </div>
     </section>
     <section class="card">
         <div class="card-body">
             <h2 class="h5">Application updates</h2>
-            <p class="mb-0">Automatic updates will be off by default. Scheduled and manual update checks are not available until the safe LXC updater is installed.</p>
+            <div class="form-check form-switch mb-3">
+                <input id="auto-updates" class="form-check-input" type="checkbox" checked="@_settings.AutomaticUpdatesEnabled" disabled />
+                <label class="form-check-label" for="auto-updates">Automatically apply updates (off by default)</label>
+            </div>
+            <div class="mb-3" style="max-width: 20rem">
+                <label class="form-label" for="update-frequency">Check frequency</label>
+                <select id="update-frequency" class="form-select" disabled>
+                    <option selected="@(_settings.UpdateFrequency == NuvioDownloader.Core.Settings.UpdateCheckFrequency.FifteenMinutes)">Every 15 minutes</option>
+                    <option selected="@(_settings.UpdateFrequency == NuvioDownloader.Core.Settings.UpdateCheckFrequency.Hourly)">Hourly</option>
+                    <option selected="@(_settings.UpdateFrequency == NuvioDownloader.Core.Settings.UpdateCheckFrequency.EverySixHours)">Every 6 hours</option>
+                    <option selected="@(_settings.UpdateFrequency == NuvioDownloader.Core.Settings.UpdateCheckFrequency.Daily)">Daily</option>
+                </select>
+            </div>
+            <button class="btn btn-outline-primary" disabled>Check for updates</button>
+            <p class="small text-body-secondary mt-2 mb-0">Update checks and application are unavailable until the safe LXC updater is installed.</p>
+            @if (_settingsCorrupt)
+            {
+                <p class="text-danger mt-2 mb-0">Saved update settings were invalid. Automatic updates are disabled and defaults are shown.</p>
+            }
         </div>
     </section>
 </section>
+
+@code {
+    private NuvioDownloader.Core.Settings.ApplicationSettings _settings = new();
+    private bool _settingsCorrupt;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var result = await SettingsStore.ReadAsync();
+        _settings = result.Settings;
+        _settingsCorrupt = result.IsCorrupt;
+    }
+
+    private string Configured(params string[] keys) =>
+        keys.All(key => !string.IsNullOrWhiteSpace(Configuration[key])) ? "Configured" : "Not configured";
+}
