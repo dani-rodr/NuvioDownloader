@@ -30,7 +30,8 @@
 - [x] Add liveness/readiness endpoints and surface unavailable SSD storage in the UI.
 - [x] Add GitHub Actions tests and publish tested images to GHCR on `master` and version-tag pushes.
 - [x] Document LXC, SSD marker, private registry authentication, manual update, and rollback procedures.
-- [ ] Reserve LXC 106's DHCP address and restrict port 5082 to the trusted LAN.
+- [ ] Reserve LXC 106's current DHCP address (192.168.0.169) in the router.
+- [x] Restrict port 5082 to 192.168.0.0/24 with a scoped Proxmox firewall rule.
 - [x] Write and verify matching SSD storage markers after confirming the Proxmox SSD mount.
 - [x] Deploy the full-SHA GHCR image to LXC 106 with loopback-only binding; verify readiness and the rendered Nuvio movie list.
 - [ ] Restrict port 5082 to the trusted LAN with a scoped Proxmox firewall rule; review global firewall implications before enabling it.
