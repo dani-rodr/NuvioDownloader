@@ -27,6 +27,7 @@
     <ProjectReference Include="..\..\src\NuvioDownloader.Application\NuvioDownloader.Application.csproj" />
     <ProjectReference Include="..\..\src\NuvioDownloader.Infrastructure\NuvioDownloader.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\NuvioDownloader.Web\NuvioDownloader.Web.csproj" />
+    <ProjectReference Include="..\..\src\NuvioDownloader.Updater\NuvioDownloader.Updater.csproj" />
   </ItemGroup>
 
 </Project>

@@ -3,6 +3,7 @@
     <Project Path="src/NuvioDownloader.Application/NuvioDownloader.Application.csproj" />
     <Project Path="src/NuvioDownloader.Core/NuvioDownloader.Core.csproj" />
     <Project Path="src/NuvioDownloader.Infrastructure/NuvioDownloader.Infrastructure.csproj" />
+    <Project Path="src/NuvioDownloader.Updater/NuvioDownloader.Updater.csproj" />
     <Project Path="src/NuvioDownloader.Web/NuvioDownloader.Web.csproj" />
   </Folder>
   <Folder Name="/tests/">

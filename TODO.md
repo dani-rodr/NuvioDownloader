@@ -59,6 +59,15 @@
 - [x] Add a SQLite online-backup API and test restoring/integrity-checking an isolated backup. A production operator CLI/restore workflow remains out of scope.
 - [ ] Design and implement the rollback-compatible bridge before migrating settings, managed-file authority, or download recovery state from JSON. Preserve the helper's `app-settings.json` contract until an approved coordinated helper change.
 
+## Stable updater and remaining application state migration
+
+- [ ] Add a second `NuvioDownloader.Updater` executable with a strict versioned request protocol; the current project is scaffold/probe-only and is not deployable.
+- [ ] Port fixed-image update apply, idle drain, fresh post-restart acknowledgment, readiness, rollback, and interrupted-transaction recovery before changing the installed updater.
+- [ ] Move update policy/scheduling into the web application while keeping privileged Docker and rollback operations outside the web container.
+- [ ] Add verified, rollback-compatible SQLite stores/imports for nonsecret settings, managed-file registry, download recovery, bounded events, update operations, and opaque cache generation/fencing state.
+- [ ] Add old-binary/restore compatibility tests and coordinated deployment runbook; do not cut over authoritative state until legacy rollback projections are proven.
+- [ ] After the rollback window, remove only superseded stores/helper code and expired artifacts; retain verified backups and the previous working image during the approved retention window.
+
 ## Proxmox Docker LXC deployment
 
 - [x] Add production Compose configuration using full-commit GHCR image tags, non-root UID/GID 1000, separate SSD movies/staging bind mounts, and local registry/Data Protection state.

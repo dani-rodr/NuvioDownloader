@@ -1,0 +1,257 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+
+namespace NuvioDownloader.Updater;
+
+internal interface IProcessRunner
+{
+    Task<ProcessResult> RunAsync(string fileName, IReadOnlyList<string> arguments, string? standardInput, TimeSpan timeout, CancellationToken cancellationToken);
+}
+
+internal sealed record ProcessResult(int ExitCode, string StandardOutput);
+
+internal sealed class ProcessRunner : IProcessRunner
+{
+    private const int MaximumOutputBytes = 64 * 1024;
+
+    public async Task<ProcessResult> RunAsync(string fileName, IReadOnlyList<string> arguments, string? standardInput,
+        TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        using var process = new Process();
+        process.StartInfo = new ProcessStartInfo
+        {
+            FileName = fileName,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = false,
+            RedirectStandardInput = standardInput is not null,
+            CreateNoWindow = true
+        };
+        foreach (var argument in arguments) process.StartInfo.ArgumentList.Add(argument);
+        if (OperatingSystem.IsLinux())
+            process.StartInfo.Environment["DOCKER_CONFIG"] = "/opt/nuvio-downloader/control/docker-config";
+
+        try
+        {
+            if (!process.Start()) throw new UpdaterOperationException("DockerUnavailable");
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            throw new UpdaterOperationException("DockerUnavailable");
+        }
+
+        if (standardInput is not null)
+        {
+            await process.StandardInput.WriteAsync(standardInput.AsMemory(), cancellationToken);
+            process.StandardInput.Close();
+        }
+
+        using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutSource.CancelAfter(timeout);
+        try
+        {
+            var outputTask = ReadBoundedOutputAsync(process.StandardOutput, timeoutSource.Token);
+            await process.WaitForExitAsync(timeoutSource.Token);
+            var output = await outputTask;
+            return new ProcessResult(process.ExitCode, output);
+        }
+        catch (UpdaterOperationException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            if (cancellationToken.IsCancellationRequested) throw;
+            throw new UpdaterOperationException("DockerOperationFailed");
+        }
+    }
+
+    private static async Task<string> ReadBoundedOutputAsync(StreamReader reader, CancellationToken cancellationToken)
+    {
+        var buffer = new char[4096];
+        var output = new System.Text.StringBuilder();
+        while (true)
+        {
+            var read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
+            if (read == 0) return output.ToString();
+            output.Append(buffer, 0, read);
+            if (output.Length > MaximumOutputBytes)
+                throw new UpdaterOperationException("DockerOperationFailed");
+        }
+    }
+}
+
+internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProvider clock, bool enforceLinuxLayout = true)
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private const string Image = "ghcr.io/dani-rodr/nuviodownloader";
+    private string TokenPath => Path.Combine(root, "control", "ghcr-read-token");
+    private string StatusPath => Path.Combine(root, "control", "status", "update-status.json");
+
+    public async Task<UpdaterResult> CheckOnlyAsync(UpdaterRequest request, CancellationToken cancellationToken)
+    {
+        if (request.Action != "CheckOnly") throw new UpdaterOperationException("UnsupportedAction");
+        EnsureSecureLayout();
+        using var updateLock = AcquireUpdateLock();
+        var token = await ReadRegistryTokenAsync(cancellationToken);
+        var login = await runner.RunAsync("docker", ["login", "ghcr.io", "--username", "dani-rodr", "--password-stdin"],
+            token, TimeSpan.FromSeconds(30), cancellationToken);
+        if (login.ExitCode != 0) throw new UpdaterOperationException("RegistryAuthenticationFailed");
+
+        var pull = await runner.RunAsync("docker", ["pull", Image + ":latest"], null, TimeSpan.FromSeconds(180), cancellationToken);
+        if (pull.ExitCode != 0) throw new UpdaterOperationException("DockerOperationFailed");
+        var digestOutput = await RunCaptureAsync(["image", "inspect", Image + ":latest", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"], cancellationToken);
+        var digest = ParseDigest(digestOutput);
+        var runningId = (await RunCaptureAsync(["inspect", "--format", "{{.Image}}", "nuvio-downloader"], cancellationToken)).Trim();
+        var latestId = (await RunCaptureAsync(["image", "inspect", Image + ":latest", "--format", "{{.Id}}"], cancellationToken)).Trim();
+        var status = string.Equals(runningId, latestId, StringComparison.Ordinal)
+            ? "UpToDate"
+            : "UpdateAvailable";
+        var message = status == "UpToDate" ? "The installed image is current." : "A newer image is available.";
+        await WriteStatusAsync(request.RequestId, status, message, digest, cancellationToken);
+        return new UpdaterResult(1, request.RequestId, status, message);
+    }
+
+    private async Task<string> RunCaptureAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    {
+        var result = await runner.RunAsync("docker", arguments, null, TimeSpan.FromSeconds(60), cancellationToken);
+        if (result.ExitCode != 0) throw new UpdaterOperationException("DockerOperationFailed");
+        return result.StandardOutput;
+    }
+
+    private async Task<string> ReadRegistryTokenAsync(CancellationToken cancellationToken)
+    {
+        var info = new FileInfo(TokenPath);
+        if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0
+            || info.Length is <= 0 or > 4096)
+            throw new UpdaterOperationException("RegistryCredentialMissing");
+        if (enforceLinuxLayout && OperatingSystem.IsLinux()
+            && File.GetUnixFileMode(TokenPath) != (UnixFileMode.UserRead | UnixFileMode.UserWrite))
+            throw new UpdaterOperationException("RegistryCredentialInvalid");
+        var token = await File.ReadAllTextAsync(TokenPath, cancellationToken);
+        if (string.IsNullOrWhiteSpace(token) || token.Any(character => character is '\r' or '\n' or '\0'))
+            throw new UpdaterOperationException("RegistryCredentialInvalid");
+        return token;
+    }
+
+    private void EnsureSecureLayout()
+    {
+        if (!Directory.Exists(Path.Combine(root, "control", "docker-config"))
+            || new DirectoryInfo(root).LinkTarget is not null)
+            throw new UpdaterOperationException("ControlStorageUnavailable");
+        if (!enforceLinuxLayout) return;
+        if (!OperatingSystem.IsLinux()) throw new UpdaterOperationException("ControlStorageUnavailable");
+
+        RequireDirectory(Path.Combine(root, "control"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute);
+        RequireDirectory(Path.Combine(root, "control", "status"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute);
+        RequireDirectory(Path.Combine(root, "control", "docker-config"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    private static void RequireDirectory(string path, UnixFileMode expectedMode)
+    {
+        if (!OperatingSystem.IsLinux()) throw new UpdaterOperationException("ControlStorageUnavailable");
+        var info = new DirectoryInfo(path);
+        if (!info.Exists || info.LinkTarget is not null
+            || (info.Attributes & FileAttributes.ReparsePoint) != 0
+            || File.GetUnixFileMode(path) != expectedMode)
+            throw new UpdaterOperationException("ControlStorageUnavailable");
+    }
+
+    private FileStream? AcquireUpdateLock()
+    {
+        if (!enforceLinuxLayout) return null;
+        if (!OperatingSystem.IsLinux()) throw new UpdaterOperationException("ControlStorageUnavailable");
+        var path = Path.Combine(root, "control", "update-helper.lock");
+        try
+        {
+            var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            var fd = checked((int)stream.SafeFileHandle.DangerousGetHandle());
+            if (NativeFileLock.flock(fd, NativeFileLock.LockExclusive | NativeFileLock.LockNonBlocking) != 0)
+            {
+                stream.Dispose();
+                throw new UpdaterOperationException("AlreadyRunning");
+            }
+            return stream;
+        }
+        catch (UpdaterOperationException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DllNotFoundException)
+        {
+            throw new UpdaterOperationException("ControlStorageUnavailable");
+        }
+    }
+
+    private static string ParseDigest(string output)
+    {
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var prefix = Image + "@sha256:";
+            if (line.StartsWith(prefix, StringComparison.Ordinal)
+                && line.Length == prefix.Length + 64
+                && line.AsSpan(prefix.Length).IndexOfAnyExcept("0123456789abcdef") < 0)
+                return "sha256:" + line[prefix.Length..];
+        }
+        throw new UpdaterOperationException("ImageDigestUnavailable");
+    }
+
+    private async Task WriteStatusAsync(string requestId, string status, string message, string digest, CancellationToken cancellationToken)
+    {
+        var directory = Path.GetDirectoryName(StatusPath)!;
+        Directory.CreateDirectory(directory);
+        var temporary = Path.Combine(directory, $".update-status-{Guid.NewGuid():N}.tmp");
+        var payload = new
+        {
+            schemaVersion = 1,
+            helperAvailable = true,
+            credentialEditorAvailable = false,
+            status,
+            message,
+            requestId,
+            availableDigest = digest,
+            lastCheckAt = clock.GetUtcNow(),
+            updatedAt = clock.GetUtcNow()
+        };
+        try
+        {
+            var fileOptions = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None
+            };
+            if (OperatingSystem.IsLinux())
+                fileOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead;
+            await using (var stream = new FileStream(temporary, fileOptions))
+            {
+                await JsonSerializer.SerializeAsync(stream, payload, JsonOptions, cancellationToken);
+                await stream.FlushAsync(cancellationToken);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, StatusPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+}
+
+internal static partial class NativeFileLock
+{
+    internal const int LockExclusive = 2;
+    internal const int LockNonBlocking = 4;
+
+    [LibraryImport("libc", EntryPoint = "flock", SetLastError = true)]
+    internal static partial int flock(int fileDescriptor, int operation);
+}
+
+internal sealed class UpdaterOperationException(string code) : Exception(code)
+{
+    public string Code { get; } = code;
+}
