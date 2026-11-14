@@ -13,7 +13,7 @@
 
 - [x] Scaffold .NET 11 Core, Application, Infrastructure, Web, and test projects.
 - [x] Build the default Blazor Interactive Server app with a saved-movies page.
-- [x] Load Nuvio saved movies, sorted newest first, and show local storage usage/status.
+- [x] Load the last complete Nuvio library snapshot from SQLite without waiting for a page-time remote call; check at startup, on schedule, or manually; retain failed snapshots.
 - [x] Add manual AIOStreams search and accept only cached HTTPS URL candidates from a named non-local source.
 - [x] Add a single background download worker with progress, cancellation, bounded queue, size limits, staging/destination free-space reserves, and safe HTTPS redirect handling.
 - [x] Validate a video stream with `ffprobe` before publishing; reject obvious non-media content types.
@@ -43,7 +43,20 @@
 - [x] Deploy Release A source-size correction (`8d31aff`) to LXC 106 at immutable digest `sha256:020876879188878629ed16b589ca5c8a02189d8058e9498225e8f1c43b232d7f`; verify readiness, all four control mounts, UID 1000 access, anonymous redirect, HTTPS login, fresh idle/release acknowledgment, and restore the updater timer.
 - [x] Deploy Release B at `sha256:467d98f7102306e84e4445f97276dafabc3bae1db6311306cfdc86228607cc43` after fresh maintenance-window confirmation; verify fresh idle/release acknowledgments, readiness, control mounts, helper availability, automatic-updates-on, and restore the enabled timer.
 - [ ] User: sign in and verify the authenticated Settings page shows the helper available and automatic updates enabled. Do not submit credentials or start a real download as part of this check.
-- [x] Refresh the Movies, Settings, Logs, sign-in, and sign-out UI with a consistent dark-only design; add selectable movies, safe existing-operation bulk actions, and a data-only queued/selected storage projection. Source-size caching/lookups remain deferred.
+- [x] Refresh the Movies, Settings, Logs, sign-in, and sign-out UI with a consistent dark-only design; add selectable movies, safe existing-operation bulk actions, and a data-only queued/selected storage projection.
+
+## SQLite library cache and history
+
+- [x] Add versioned SQLite schema for scoped library snapshots, check runs, changes, safe size summaries, and cache preferences; reject unsupported newer DB schemas.
+- [x] Render cached Nuvio movies and locally managed movies without a remote request on page navigation; keep removed local files accessible.
+- [x] Enforce saved membership from the current complete local snapshot at queue admission and serialize admission against snapshot commits; recovery of already persisted user-requested jobs remains separate.
+- [x] Add startup/15-minute configurable/manual library checking, coalescing, bounded retry backoff, atomic successful snapshots, first-run baseline, and retained add/remove history.
+- [x] Persist five-minute source-size summaries only on explicit source checks; add explicit selected-size checks and generation-scoped invalidation. Never persist stream candidates, URLs, credentials, or headers.
+- [ ] Complete migration-security review for unsupported/unknown schema adoption, corruption/read-only behavior, readiness reporting, bounded history, and responsive Changes UI.
+- [x] Run `tests/test_web_authentication.py` in this WSL environment through Windows `python.exe` + `dotnet.exe`, with isolated Windows temporary state and explicitly forwarded synthetic environment.
+- [ ] Add synthetic performance measurements and Chrome browser checks; browser, responsive/accessibility, and query performance validation remain incomplete.
+- [x] Add a SQLite online-backup API and test restoring/integrity-checking an isolated backup. A production operator CLI/restore workflow remains out of scope.
+- [ ] Design and implement the rollback-compatible bridge before migrating settings, managed-file authority, or download recovery state from JSON. Preserve the helper's `app-settings.json` contract until an approved coordinated helper change.
 
 ## Proxmox Docker LXC deployment
 

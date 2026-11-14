@@ -106,7 +106,8 @@ public sealed class DownloadSizeMetadataTests
             new TestHttpClientFactory(new HttpClient(new TestHandler(content))),
             Options.Create(new MediaOptions { StateRoot = Path.Combine(storage.Root, "state"), MinimumFreeSpaceBytes = 0, MaximumDownloadBytes = maximumBytes }),
             new TestEventLog(),
-            new NuvioDownloader.Infrastructure.Maintenance.MaintenanceGate());
+            new NuvioDownloader.Infrastructure.Maintenance.MaintenanceGate(),
+            new AlwaysSavedLibrarySnapshotStore());
 
     private static async Task RunAsync(DownloadCoordinator coordinator)
     {

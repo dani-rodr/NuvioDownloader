@@ -11,7 +11,10 @@ public interface IMovieSourcePreviewService
 public sealed record MovieSourcePreview(
     MovieSourcePreviewStatus Status,
     DownloadCandidate? Candidate,
-    string Message);
+    string Message,
+    long? EstimatedSizeBytes = null,
+    DateTimeOffset? CheckedAt = null,
+    DateTimeOffset? ExpiresAt = null);
 
 public enum MovieSourcePreviewStatus
 {

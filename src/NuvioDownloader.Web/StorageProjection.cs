@@ -6,7 +6,7 @@ public sealed record StorageProjection(
     long UsedBytes,
     long QueuedBytes,
     long SelectedBytes,
-    long AvailableBytes,
+    long ProjectedFreeBytes,
     int UnknownQueuedCount,
     int UnknownSelectedCount,
     bool OverCapacity,
@@ -41,23 +41,26 @@ public static class StorageProjectionCalculator
         var queuedEstimate = SumDemand(queuedById, stagingSharesMediaFilesystem);
         var selectedEstimate = SumDemand(selectedOnly, subtractReceived: false);
         var used = totalBytes - availableBytes;
-        var projected = SaturatingAdd(SaturatingAdd(used, queuedEstimate.Bytes), selectedEstimate.Bytes);
-        var totalWithKnownDemand = SaturatingAdd(projected, availableBytes);
-        var scale = Math.Max(totalBytes, totalWithKnownDemand);
+        var knownDemand = SaturatingAdd(queuedEstimate.Bytes, selectedEstimate.Bytes);
+        var projectedFree = knownDemand >= availableBytes ? 0 : availableBytes - knownDemand;
+        var queuedVisible = Math.Min(queuedEstimate.Bytes, availableBytes);
+        var remainingAfterQueued = availableBytes - queuedVisible;
+        var selectedVisible = Math.Min(selectedEstimate.Bytes, remainingAfterQueued);
+        var scale = (double)totalBytes;
         double Percent(long value) => scale <= 0 ? 0 : Math.Clamp(value * 100d / scale, 0, 100);
 
         return new StorageProjection(
             used,
             queuedEstimate.Bytes,
             selectedEstimate.Bytes,
-            availableBytes,
+            projectedFree,
             queuedEstimate.Unknown,
             selectedEstimate.Unknown,
-            SaturatingAdd(queuedEstimate.Bytes, selectedEstimate.Bytes) > availableBytes,
+            knownDemand > availableBytes,
             Percent(used),
-            Percent(queuedEstimate.Bytes),
-            Percent(selectedEstimate.Bytes),
-            Percent(availableBytes));
+            Percent(queuedVisible),
+            Percent(selectedVisible),
+            Percent(projectedFree));
     }
 
     private static (long Bytes, int Unknown) SumDemand(IEnumerable<ProjectionDemand> demands, bool subtractReceived)

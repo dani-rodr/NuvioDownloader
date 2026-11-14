@@ -93,11 +93,12 @@ app.UseAuthorization();
 app.UseAntiforgery();
 
 app.MapGet("/health/live", () => Results.Ok(new { status = "Healthy" })).AllowAnonymous();
-app.MapGet("/health/ready", async (IManagedMovieStorage storage, CancellationToken cancellationToken) =>
+app.MapGet("/health/ready", async (IManagedMovieStorage storage, ILibrarySnapshotStore library, CancellationToken cancellationToken) =>
 {
     try
     {
         await storage.GetSnapshotAsync(cancellationToken);
+        await library.GetStatusAsync(cancellationToken);
         return Results.Ok(new { status = "Ready" });
     }
     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -106,7 +107,7 @@ app.MapGet("/health/ready", async (IManagedMovieStorage storage, CancellationTok
     }
     catch
     {
-        return Results.Json(new { status = "StorageUnavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        return Results.Json(new { status = "DependencyUnavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
     }
 }).AllowAnonymous();
 

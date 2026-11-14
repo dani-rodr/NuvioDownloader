@@ -23,7 +23,7 @@ public sealed class MovieLibraryServiceTests
             DateTime.UtcNow,
             true);
         var service = new MovieLibraryService(
-            new FakeNuvioLibraryClient([older, newest]),
+            new FakeLibrarySnapshotStore([older, newest]),
             new FakeStorage([managed]));
 
         var result = await service.GetMoviesAsync();
@@ -36,10 +36,20 @@ public sealed class MovieLibraryServiceTests
     private static SavedMovie Movie(string id, DateTimeOffset addedAt) =>
         new(id, id, id, "2026", addedAt, null, null);
 
-    private sealed class FakeNuvioLibraryClient(IReadOnlyList<SavedMovie> movies) : INuvioLibraryClient
+    private sealed class FakeLibrarySnapshotStore(IReadOnlyList<SavedMovie> movies) : ILibrarySnapshotStore
     {
-        public Task<IReadOnlyList<SavedMovie>> GetSavedMoviesAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(movies);
+        public Task<LibrarySnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new LibrarySnapshot(movies, new LibraryCheckStatus(true, false, null, null, movies.Count, null)));
+        public Task<LibraryCheckStatus> GetStatusAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new LibraryCheckStatus(true, false, null, null, movies.Count, null));
+        public Task<IReadOnlyList<LibraryChange>> GetChangesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<LibraryChange>>([]);
+        public Task<LibraryCheckStatus> RunCheckAsync(string trigger, CancellationToken cancellationToken = default) =>
+            GetStatusAsync(cancellationToken);
+        public Task AdmitSavedMovieAsync(string contentId, Func<CancellationToken, Task> admission, CancellationToken cancellationToken = default) =>
+            movies.Any(movie => string.Equals(movie.ContentId, contentId, StringComparison.OrdinalIgnoreCase))
+                ? admission(cancellationToken)
+                : Task.FromException(new InvalidOperationException("Movie is not saved."));
     }
 
     private sealed class FakeStorage(IReadOnlyList<ManagedMovieFile> files) : IManagedMovieStorage

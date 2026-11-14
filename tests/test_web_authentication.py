@@ -1,5 +1,6 @@
 import http.client
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -33,8 +34,15 @@ class WebApp:
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             self.port = listener.getsockname()[1]
-        self.temp_root = tempfile.TemporaryDirectory(prefix="nuvio-auth-http-")
+        runtime = shutil.which("dotnet.exe") or shutil.which("dotnet")
+        if runtime is None:
+            raise RuntimeError("The .NET runtime required by the authentication smoke test is unavailable.")
+        self.windows_runtime = Path(runtime).name.lower() == "dotnet.exe"
+        self.wsl_windows_runtime = self.windows_runtime and os.name != "nt"
+        temp_directory = self.windows_temp_directory() if self.wsl_windows_runtime else None
+        self.temp_root = tempfile.TemporaryDirectory(prefix="nuvio-auth-http-", dir=temp_directory)
         self.root = Path(self.temp_root.name)
+        application_dll = self.windows_path(APP_DLL) if self.wsl_windows_runtime else str(APP_DLL)
         environment = os.environ.copy()
         environment.pop("ADMIN_USERNAME", None)
         environment.pop("ADMIN_PASSWORD", None)
@@ -42,22 +50,40 @@ class WebApp:
             "ASPNETCORE_ENVIRONMENT": "Production",
             "ASPNETCORE_URLS": f"http://127.0.0.1:{self.port}",
             "TRUSTED_PROXY_IPS": trusted_proxy,
-            "APP_STATE_DIR": str(self.root / "state"),
-            "MEDIA_ROOT": str(self.root / "media"),
-            "DOWNLOAD_STAGING_ROOT": str(self.root / "staging"),
+            "APP_STATE_DIR": self.runtime_path(self.root / "state"),
+            "MEDIA_ROOT": self.runtime_path(self.root / "media"),
+            "DOWNLOAD_STAGING_ROOT": self.runtime_path(self.root / "staging"),
             "REQUIRE_MEDIA_STORAGE_MARKERS": "false",
         })
+        if self.wsl_windows_runtime:
+            forwarded = [
+                "ASPNETCORE_ENVIRONMENT",
+                "ASPNETCORE_URLS",
+                "TRUSTED_PROXY_IPS",
+                "APP_STATE_DIR/p",
+                "MEDIA_ROOT/p",
+                "DOWNLOAD_STAGING_ROOT/p",
+                "REQUIRE_MEDIA_STORAGE_MARKERS",
+                "ADMIN_USERNAME",
+                "ADMIN_PASSWORD",
+            ]
+            existing = environment.get("WSLENV", "").split(":")
+            environment["WSLENV"] = ":".join(dict.fromkeys([*existing, *forwarded]))
         if include_admin:
             environment["ADMIN_USERNAME"] = TEST_USERNAME
             environment["ADMIN_PASSWORD"] = TEST_PASSWORD
         self.process = subprocess.Popen(
-            ["dotnet", str(APP_DLL)],
+            [runtime, application_dll],
             cwd=self.root,
             env=environment,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-        self.wait_until_ready()
+        try:
+            self.wait_until_ready()
+        except Exception:
+            self.close()
+            raise
 
     def close(self):
         self.process.terminate()
@@ -80,6 +106,27 @@ class WebApp:
             except OSError:
                 time.sleep(0.2)
         raise TimeoutError("The authentication smoke-test app did not become ready.")
+
+    @staticmethod
+    def windows_temp_directory():
+        result = subprocess.run(
+            ["cmd.exe", "/c", "echo", "%TEMP%"],
+            cwd="/",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        windows_path = result.stdout.strip()
+        converted = subprocess.run(["wslpath", "-u", windows_path], capture_output=True, text=True, check=True)
+        return converted.stdout.strip()
+
+    @staticmethod
+    def windows_path(path):
+        result = subprocess.run(["wslpath", "-w", str(path)], capture_output=True, text=True, check=True)
+        return result.stdout.strip()
+
+    def runtime_path(self, path):
+        return self.windows_path(path) if self.wsl_windows_runtime else str(path)
 
     def request(self, method, path, headers=None, body=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)

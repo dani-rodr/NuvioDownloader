@@ -284,6 +284,28 @@ class UpdateHelperTests(unittest.TestCase):
         self.assertIn("JELLYFIN_API_KEY=", env_contents)
         self.assertNotIn(secret, status_contents)
         self.assertFalse((self.root / "control" / "inbox" / f"credentials-{request_id}.json").exists())
+        cache_ack = json.loads((self.root / "control" / "status" / "credential-cache-ack.json").read_text(encoding="utf-8"))
+        self.assertEqual(request_id, cache_ack["requestId"])
+        self.assertEqual("CredentialsApplied", cache_ack["status"])
+        self.assertTrue(cache_ack["resolved"])
+        self.assertEqual(0o640, (self.root / "control" / "status" / "credential-cache-ack.json").stat().st_mode & 0o777)
+        self.helper._write_status("UpToDate", "The installed image is current.", helper_module.RuntimeSettings(), {}, "other-request")
+        persisted_ack = json.loads((self.root / "control" / "status" / "credential-cache-ack.json").read_text(encoding="utf-8"))
+        self.assertEqual(request_id, persisted_ack["requestId"])
+
+    def test_credential_rollback_writes_resolved_cache_acknowledgment(self):
+        request_id = "c" * 32
+        self.write_credential_request(request_id, {"NUVIO_API_KEY": "synthetic-new-value"}, [])
+        self.helper._validate_storage_markers = lambda: None
+        self.helper._wait_for_idle = lambda *args, **kwargs: True
+        self.helper._replace_integration_values = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("synthetic apply failure"))
+        self.helper._restore_credentials = lambda *args, **kwargs: True
+
+        status = self.helper.run_once()
+        cache_ack = json.loads((self.root / "control" / "status" / "credential-cache-ack.json").read_text(encoding="utf-8"))
+
+        self.assertEqual("CredentialsRolledBack", status["status"])
+        self.assertEqual((request_id, "CredentialsRolledBack", True), (cache_ack["requestId"], cache_ack["status"], cache_ack["resolved"]))
 
     def test_credential_request_rejects_admin_fields(self):
         request_id = "e" * 32
@@ -294,6 +316,8 @@ class UpdateHelperTests(unittest.TestCase):
         self.assertEqual("CredentialRequestInvalid", status["status"])
         self.assertEqual("sha-previous", self.read_env()["IMAGE_TAG"])
         self.assertNotIn("ADMIN_PASSWORD", (self.root / ".env").read_text(encoding="utf-8"))
+        cache_ack = json.loads((self.root / "control" / "status" / "credential-cache-ack.json").read_text(encoding="utf-8"))
+        self.assertEqual((request_id, "CredentialRequestInvalid", True), (cache_ack["requestId"], cache_ack["status"], cache_ack["resolved"]))
 
     def test_aistreams_manifest_url_can_contain_a_private_query_string(self):
         self.helper._validate_credential_changes(
@@ -313,6 +337,8 @@ class UpdateHelperTests(unittest.TestCase):
         self.assertEqual("sha-previous", self.read_env()["IMAGE_TAG"])
         self.assertEqual("preserved", self.read_env()["OTHER_SETTING"])
         self.assertFalse((self.root / "control" / "maintenance" / "maintenance-request.json").exists())
+        cache_ack = json.loads((self.root / "control" / "status" / "credential-cache-ack.json").read_text(encoding="utf-8"))
+        self.assertEqual((request_id, "DeferredBusy", True), (cache_ack["requestId"], cache_ack["status"], cache_ack["resolved"]))
 
     def test_credential_recovery_transaction_stays_drained_and_reports_no_secret(self):
         request_id = "1" * 32
@@ -333,6 +359,8 @@ class UpdateHelperTests(unittest.TestCase):
         request = json.loads((self.root / "control" / "maintenance" / "maintenance-request.json").read_text(encoding="utf-8"))
         self.assertEqual("CredentialChange", request["operation"])
         self.assertNotIn("credential-value", json.dumps(status))
+        cache_ack = json.loads((self.root / "control" / "status" / "credential-cache-ack.json").read_text(encoding="utf-8"))
+        self.assertEqual((request_id, "CredentialRecoveryRequired", False), (cache_ack["requestId"], cache_ack["status"], cache_ack["resolved"]))
 
     def test_credential_recovery_does_not_renew_drain_after_first_attempt(self):
         request_id = "2" * 32

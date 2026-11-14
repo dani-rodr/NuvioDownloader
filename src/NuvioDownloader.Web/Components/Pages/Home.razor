@@ -12,18 +12,44 @@
             <h1>Movies</h1>
             <p class="muted">Download a saved movie to this machine. Downloads are never started automatically.</p>
         </div>
-        <button class="btn btn-primary refresh-button" @onclick="RefreshAsync" disabled="@_loading">
-            @if (_loading)
+        <button class="btn btn-primary refresh-button" @onclick="CheckNowAsync" disabled="@_checking">
+            @if (_checking)
             {
                 <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>
-                <span>Refreshing…</span>
+                <span>Checking…</span>
             }
             else
             {
-                <span>Refresh library</span>
+                <span>Check Nuvio now</span>
             }
         </button>
     </header>
+
+    @if (_libraryStatus is not null)
+    {
+        <p class="muted small" role="status">
+            @if (!_libraryStatus.HasSuccessfulSnapshot)
+            {
+                <span>@(_libraryStatus.IsChecking ? "Checking Nuvio for the initial library snapshot…" : "Waiting for the first complete Nuvio library check.") Local movies remain available below.</span>
+            }
+            else
+            {
+                <span>Last successful check: @_libraryStatus.LastSucceededAt?.ToLocalTime().ToString("g") · @_libraryStatus.MovieCount saved movies.</span>
+                @if (_libraryStatus.IsChecking) { <span> A library check is in progress; the displayed snapshot remains available.</span> }
+            }
+            @if (_libraryStatus.SafeError is not null)
+            {
+                @if (_libraryStatus.SafeError == "credential-change-pending")
+                {
+                    <span class="text-warning"> Cache use is paused until the credential helper confirms the account change. Managed local movies remain available.</span>
+                }
+                else
+                {
+                    <span class="text-warning"> The latest check did not complete; showing the last successful snapshot.</span>
+                }
+            }
+        </p>
+    }
 
     @if (_error is not null)
     {
@@ -49,7 +75,7 @@
                 <div><span class="metric-label">Managed movies</span><strong>@_storage.ManagedMovieCount</strong></div>
                 <div><span class="metric-label">Capacity</span><strong>@FormatBytes(_storage.TotalBytes)</strong></div>
             </div>
-            <div class="progress storage-progress" role="img" aria-label="Disk projection: @FormatBytes(Projection.UsedBytes) used, @FormatBytes(Projection.QueuedBytes) queued, @FormatBytes(Projection.SelectedBytes) selected, @FormatBytes(Projection.AvailableBytes) available">
+            <div class="progress storage-progress" role="img" aria-label="Disk projection: @FormatBytes(Projection.UsedBytes) used, @FormatBytes(Projection.QueuedBytes) queued, @FormatBytes(Projection.SelectedBytes) selected, @FormatBytes(Projection.ProjectedFreeBytes) projected free">
                 <div class="progress-bar" style="width: @Projection.UsedPercent%; background:#6b7786"></div>
                 <div class="progress-bar" style="width: @Projection.QueuedPercent%; background:#d2a64e"></div>
                 <div class="progress-bar" style="width: @Projection.SelectedPercent%; background:#78aaff"></div>
@@ -59,12 +85,12 @@
                 <span><i class="projection-dot dot-used"></i>Current use</span>
                 <span><i class="projection-dot dot-queued"></i>Queued demand</span>
                 <span><i class="projection-dot dot-selected"></i>Selected demand</span>
-                <span><i class="projection-dot dot-free"></i>Available</span>
+                <span><i class="projection-dot dot-free"></i>Projected free</span>
             </div>
             <p class="small mt-2 mb-0">Known additional demand: @FormatBytes(SaturatingAdd(Projection.QueuedBytes, Projection.SelectedBytes)) · @_projectionQueuedUnknown queued size(s) unknown · @_projectionSelectedUnknown selected size(s) unknown.</p>
             @if (Projection.OverCapacity)
             {
-                <p class="text-warning small mt-2 mb-0">Known queued and selected demand exceeds currently available space.</p>
+                <p class="text-warning small mt-2 mb-0">Known queued and selected demand exceeds currently available space. The bar clips demand at capacity; the amounts above remain exact.</p>
             }
             <p class="muted small mt-2 mb-0">Download sizes are estimates from sources already checked here. Unknown sizes are not included; this projection does not reserve space.</p>
         </section>
@@ -72,7 +98,11 @@
 
     <div class="list-toolbar">
         <div>
-            <h2>Your movies <span class="count-pill">@_movies.Count</span></h2>
+            <h2>@(_showLocalOnly ? "Locally downloaded" : "Saved in Nuvio") <span class="count-pill">@VisibleMovies.Count</span></h2>
+            <div class="d-flex gap-2 mt-2" role="group" aria-label="Movie list">
+                <button class="btn btn-sm @(!_showLocalOnly ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _showLocalOnly = false">Saved in Nuvio (@_movies.Count(item => item.IsSaved))</button>
+                <button class="btn btn-sm @(_showLocalOnly ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _showLocalOnly = true">Local only (@_movies.Count(item => !item.IsSaved))</button>
+            </div>
             <div class="d-flex align-items-center gap-3 mt-2">
                 <label class="form-check-label small"><input @ref="_selectAllInput" class="form-check-input me-2" type="checkbox" checked="@AllVisibleSelected" aria-checked="@(SomeVisibleSelected ? "mixed" : AllVisibleSelected ? "true" : "false")" @onchange="ToggleAllVisible" />Select all visible</label>
                 <span class="muted small">Newest saved first</span>
@@ -89,6 +119,14 @@
         <div class="batch-toolbar" role="region" aria-label="Bulk actions">
             <strong class="batch-count">@_selectedIds.Count selected</strong>
             <button class="btn btn-sm btn-primary" @onclick="DownloadSelectedAsync" disabled="@_batchRunning">Download selected (@EligibleDownloads.Count)</button>
+            @if (_sizeBatchRunning)
+            {
+                <button class="btn btn-sm btn-outline-warning" @onclick="CancelSelectedSizeChecks">Stop size checks</button>
+            }
+            else
+            {
+                <button class="btn btn-sm btn-outline-primary" @onclick="CheckSelectedSizesAsync" disabled="@(_batchRunning || EligibleDownloads.Count == 0)">Check sizes selected</button>
+            }
             <button class="btn btn-sm btn-outline-danger" @onclick="OpenBulkDelete" disabled="@(_batchRunning || EligibleDeletes.Count == 0)">Delete local (@EligibleDeletes.Count)</button>
             <button class="btn btn-sm btn-outline-secondary" @onclick="ClearSelection" disabled="@_batchRunning">Clear selection</button>
         </div>
@@ -100,16 +138,16 @@
 
     @if (_loading && _movies.Count == 0)
     {
-        <div class="empty-state"><span class="spinner-border" aria-hidden="true"></span><span>Loading Nuvio library…</span></div>
+        <div class="empty-state"><span class="spinner-border" aria-hidden="true"></span><span>Loading local movie snapshot…</span></div>
     }
-    else if (_movies.Count == 0 && _error is null)
+    else if (VisibleMovies.Count == 0 && _error is null)
     {
-        <div class="empty-state">No saved movies were found in this Nuvio profile.</div>
+        <div class="empty-state">@(_showLocalOnly ? "No local-only managed movies are available." : _libraryStatus?.HasSuccessfulSnapshot == true ? "No Nuvio-saved movies were found." : "The initial Nuvio library check has not completed yet.")</div>
     }
     else
     {
         <div class="movie-list">
-            @foreach (var item in _movies)
+            @foreach (var item in VisibleMovies)
             {
                 var job = JobFor(item.Movie.ContentId);
                 <article class="movie-row @(IsSelected(item.Movie.ContentId) ? "is-selected" : null)" @key="item.Movie.ContentId" @onclick="() => ToggleSelection(item.Movie.ContentId)">
@@ -134,7 +172,11 @@
                                 <span>@item.Movie.ReleaseInfo</span>
                                 <span class="meta-separator">·</span>
                             }
-                            <span>Saved @item.Movie.AddedAt.ToLocalTime().ToString("d")</span>
+                            <span>@(item.IsSaved ? "Saved" : "Downloaded") @item.Movie.AddedAt.ToLocalTime().ToString("d")</span>
+                            @if (!item.IsSaved)
+                            {
+                                <span class="meta-separator">·</span><span>Removed from Nuvio</span>
+                            }
                         </div>
                         @if (job?.Status is DownloadStatus.Downloading or DownloadStatus.Validating)
                         {
@@ -162,6 +204,8 @@
                             <span class="status-badge @StatusClass(job)">@StatusText(job)</span>
                         }
                     </div>
+                    @if (item.IsSaved)
+                    {
                     <div class="movie-status movie-download-size">
                         <span class="metric-label">Download size</span>
                         @if (_previewing.Contains(item.Movie.ContentId))
@@ -172,7 +216,7 @@
                         {
                             @if (preview.Status == MovieSourcePreviewStatus.Available)
                             {
-                                <strong>@(preview.Candidate?.SizeBytes is long size && size >= 0 ? FormatBytes(size) : "Unknown")</strong>
+                                <strong>@(preview.EstimatedSizeBytes is long size && size >= 0 ? FormatBytes(size) : "Unknown")</strong>
                                 <span class="muted small">@(IsPreviewExpired(item.Movie.ContentId) ? "Estimate expired · check again" : "Estimated")</span>
                             }
                             else
@@ -185,6 +229,7 @@
                             <span class="muted small">Not checked</span>
                         }
                     </div>
+                    }
                     <div class="movie-actions">
                         @if (item.ManagedFile is not null)
                         {
@@ -194,10 +239,14 @@
                         {
                             <button class="btn btn-outline-secondary btn-sm" @onclick:stopPropagation="true" @onclick="() => CancelAsync(item.Movie.ContentId)">Cancel</button>
                         }
-                        else
+                        else if (item.IsSaved)
                         {
                             <button class="btn btn-outline-primary btn-sm" @onclick:stopPropagation="true" @onclick="() => CheckSourceAsync(item.Movie)" disabled="@_previewing.Contains(item.Movie.ContentId)">@(_previews.ContainsKey(item.Movie.ContentId) ? "Refresh estimate" : "Check source")</button>
                             <button class="btn btn-primary btn-sm" @onclick:stopPropagation="true" @onclick="() => DownloadAsync(item.Movie)">@(job?.Status is DownloadStatus.NoSources or DownloadStatus.Failed or DownloadStatus.Cancelled ? "Retry" : "Download")</button>
+                        }
+                        else
+                        {
+                            <span class="muted small">No longer in Nuvio</span>
                         }
                     </div>
                 </article>
@@ -211,12 +260,18 @@
     [Inject] private IManagedMovieStorage Storage { get; set; } = default!;
     [Inject] private IDownloadCoordinator Downloads { get; set; } = default!;
     [Inject] private IMovieSourcePreviewService SourcePreviews { get; set; } = default!;
+    [Inject] private ISourceSizeEstimateStore SizeEstimates { get; set; } = default!;
     [Inject] private IJSRuntime JavaScript { get; set; } = default!;
 
     private IReadOnlyList<MovieLibraryItem> _movies = [];
     private StorageSnapshot? _storage;
     private IReadOnlyList<DownloadJobSnapshot> _jobs = [];
     private bool _loading;
+    private bool _checking;
+    private bool _showLocalOnly;
+    private bool _sizeBatchRunning;
+    private CancellationTokenSource? _sizeBatchCancellation;
+    private LibraryCheckStatus? _libraryStatus;
     private string? _error;
     private bool _storageUnavailable;
     private DateTimeOffset? _lastRefresh;
@@ -236,6 +291,7 @@
 
     private IReadOnlyList<MovieLibraryItem> EligibleDownloads => _movies
         .Where(item => _selectedIds.Contains(item.Movie.ContentId)
+            && item.IsSaved
             && BulkMovieEligibility.CanDownload(item.ManagedFile is not null, JobFor(item.Movie.ContentId)?.Status))
         .ToArray();
 
@@ -248,8 +304,9 @@
         .Where(item => _bulkDeleteIds.Contains(item.Movie.ContentId) && item.ManagedFile is not null)
         .ToArray();
 
-    private bool AllVisibleSelected => _movies.Count > 0 && _movies.All(item => _selectedIds.Contains(item.Movie.ContentId));
-    private bool SomeVisibleSelected => _movies.Any(item => _selectedIds.Contains(item.Movie.ContentId)) && !AllVisibleSelected;
+    private IReadOnlyList<MovieLibraryItem> VisibleMovies => _movies.Where(item => item.IsSaved != _showLocalOnly).ToArray();
+    private bool AllVisibleSelected => VisibleMovies.Count > 0 && VisibleMovies.All(item => _selectedIds.Contains(item.Movie.ContentId));
+    private bool SomeVisibleSelected => VisibleMovies.Any(item => _selectedIds.Contains(item.Movie.ContentId)) && !AllVisibleSelected;
     private StorageProjection Projection => _storage is null
         ? new StorageProjection(0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0)
         : StorageProjectionCalculator.Calculate(_storage.TotalBytes, _storage.AvailableBytes, QueuedDemand(), SelectedDemand(), _storage.StagingSharesMediaFilesystem);
@@ -268,7 +325,7 @@
         !IsPreviewExpired(contentId)
         && _previews.TryGetValue(contentId, out var preview)
         && preview.Status == MovieSourcePreviewStatus.Available
-            ? preview.Candidate?.SizeBytes
+            ? preview.EstimatedSizeBytes
             : null;
 
     protected override async Task OnInitializedAsync()
@@ -303,9 +360,11 @@
         try
         {
             _movies = await Library.GetMoviesAsync(_lifetime.Token);
+            _libraryStatus = await Library.GetStatusAsync(_lifetime.Token);
+            await LoadCachedEstimatesAsync(_lifetime.Token);
             PruneSelection();
             _storage = await Storage.GetSnapshotAsync(_lifetime.Token);
-            _lastRefresh = DateTimeOffset.UtcNow;
+            _lastRefresh = _libraryStatus.LastSucceededAt;
         }
         catch (Exception exception)
         {
@@ -319,8 +378,57 @@
         }
     }
 
+    private async Task LoadCachedEstimatesAsync(CancellationToken cancellationToken)
+    {
+        var savedIds = _movies.Where(item => item.IsSaved).Select(item => item.Movie.ContentId).ToArray();
+        var cached = await SizeEstimates.GetFreshBatchAsync(savedIds, cancellationToken);
+        foreach (var (contentId, estimate) in cached)
+        {
+            if (_previews.ContainsKey(contentId)) continue;
+            _previews[contentId] = new MovieSourcePreview(
+                estimate.HasUsableSource ? MovieSourcePreviewStatus.Available : MovieSourcePreviewStatus.NoSources,
+                null,
+                estimate.HasUsableSource ? "A recent source estimate is available." : "No usable source was found recently.",
+                estimate.SizeBytes,
+                estimate.CheckedAt,
+                estimate.ExpiresAt);
+            _previewCheckedAt[contentId] = estimate.CheckedAt;
+        }
+    }
+
+    private async Task CheckNowAsync()
+    {
+        if (_checking)
+        {
+            return;
+        }
+
+        _checking = true;
+        _error = null;
+        try
+        {
+            _libraryStatus = await Library.CheckNowAsync(_lifetime.Token);
+            await RefreshAsync();
+        }
+        catch (Exception exception)
+        {
+            _error = SafeMessage(exception);
+            _libraryStatus = await Library.GetStatusAsync(_lifetime.Token);
+        }
+        finally
+        {
+            _checking = false;
+        }
+    }
+
     private async Task DownloadAsync(SavedMovie movie)
     {
+        if (_movies.All(item => !item.IsSaved || !string.Equals(item.Movie.ContentId, movie.ContentId, StringComparison.OrdinalIgnoreCase)))
+        {
+            _error = "Only movies currently saved in Nuvio can be queued for download.";
+            return;
+        }
+
         try
         {
             await Downloads.QueueAsync(movie, _lifetime.Token);
@@ -350,11 +458,11 @@
     {
         if (args.Value is true || string.Equals(args.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase))
         {
-            foreach (var item in _movies) _selectedIds.Add(item.Movie.ContentId);
+            foreach (var item in VisibleMovies) _selectedIds.Add(item.Movie.ContentId);
         }
         else
         {
-            foreach (var item in _movies) _selectedIds.Remove(item.Movie.ContentId);
+            foreach (var item in VisibleMovies) _selectedIds.Remove(item.Movie.ContentId);
         }
     }
 
@@ -412,6 +520,7 @@
                 contentId =>
                 {
                     var item = _movies.FirstOrDefault(candidate => string.Equals(candidate.Movie.ContentId, contentId, StringComparison.OrdinalIgnoreCase));
+                    if (!isDelete && item?.IsSaved != true) return null;
                     return item is null ? null : new BulkMovieTarget(contentId, item.Movie, item.ManagedFile is not null);
                 },
                 contentId =>
@@ -436,6 +545,9 @@
     }
 
     private async Task CheckSourceAsync(SavedMovie movie)
+        => await CheckSourceAsync(movie, _lifetime.Token);
+
+    private async Task CheckSourceAsync(SavedMovie movie, CancellationToken cancellationToken)
     {
         if (!_previewing.Add(movie.ContentId))
         {
@@ -444,10 +556,17 @@
 
         try
         {
-            _previews[movie.ContentId] = await SourcePreviews.GetAsync(movie, _lifetime.Token);
-            _previewCheckedAt[movie.ContentId] = DateTimeOffset.UtcNow;
+            _previews[movie.ContentId] = await SourcePreviews.GetAsync(movie, cancellationToken);
+            if (_previews[movie.ContentId].CheckedAt is { } checkedAt)
+            {
+                _previewCheckedAt[movie.ContentId] = checkedAt;
+            }
+            else
+            {
+                _previewCheckedAt.Remove(movie.ContentId);
+            }
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // The page is shutting down.
         }
@@ -461,6 +580,42 @@
             _previewing.Remove(movie.ContentId);
         }
     }
+
+    private async Task CheckSelectedSizesAsync()
+    {
+        if (_sizeBatchRunning || _batchRunning) return;
+        _sizeBatchRunning = true;
+        _sizeBatchCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        const int maximumBatchSize = 50;
+        var eligible = EligibleDownloads;
+        var targets = eligible.Take(maximumBatchSize).Select(item => item.Movie).ToArray();
+        var beyondLimit = Math.Max(0, eligible.Count - targets.Length);
+        var completed = 0;
+        try
+        {
+            foreach (var movie in targets)
+            {
+                _sizeBatchCancellation.Token.ThrowIfCancellationRequested();
+                await CheckSourceAsync(movie, _sizeBatchCancellation.Token);
+                _sizeBatchCancellation.Token.ThrowIfCancellationRequested();
+                completed++;
+                await InvokeAsync(StateHasChanged);
+            }
+            _batchMessage = $"Checked source sizes for {completed} selected movie(s)." + (beyondLimit > 0 ? $" {beyondLimit} not checked; select at most {maximumBatchSize} per batch." : string.Empty);
+        }
+        catch (OperationCanceledException) when (_sizeBatchCancellation.IsCancellationRequested)
+        {
+            _batchMessage = $"Stopped after checking {completed} of {targets.Length} selected movie(s).";
+        }
+        finally
+        {
+            _sizeBatchCancellation.Dispose();
+            _sizeBatchCancellation = null;
+            _sizeBatchRunning = false;
+        }
+    }
+
+    private void CancelSelectedSizeChecks() => _sizeBatchCancellation?.Cancel();
 
     private bool IsPreviewExpired(string contentId) =>
         !_previewCheckedAt.TryGetValue(contentId, out var checkedAt)
@@ -520,12 +675,34 @@
     {
         try
         {
-            var managed = await Storage.GetManagedMoviesAsync(cancellationToken);
-            var managedById = managed.ToDictionary(file => file.ContentId, StringComparer.OrdinalIgnoreCase);
-            _movies = _movies
-                .Select(item => new MovieLibraryItem(item.Movie, managedById.GetValueOrDefault(item.Movie.ContentId)))
-                .ToArray();
-            PruneSelection();
+            var status = await Library.GetStatusAsync(cancellationToken);
+            var snapshotChanged = _libraryStatus?.LastSucceededAt != status.LastSucceededAt
+                || _libraryStatus?.HasSuccessfulSnapshot != status.HasSuccessfulSnapshot;
+            _libraryStatus = status;
+            if (snapshotChanged)
+            {
+                _movies = await Library.GetMoviesAsync(cancellationToken);
+                await LoadCachedEstimatesAsync(cancellationToken);
+                _lastRefresh = status.LastSucceededAt;
+                PruneSelection();
+            }
+            else
+            {
+                var managed = await Storage.GetManagedMoviesAsync(cancellationToken);
+                var managedById = managed.ToDictionary(file => file.ContentId, StringComparer.OrdinalIgnoreCase);
+                var savedIds = _movies.Where(item => item.IsSaved)
+                    .Select(item => item.Movie.ContentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var saved = _movies.Where(item => item.IsSaved)
+                    .Select(item => item with { ManagedFile = managedById.GetValueOrDefault(item.Movie.ContentId) });
+                var localOnly = managed.Where(file => !savedIds.Contains(file.ContentId))
+                    .Select(file => new MovieLibraryItem(
+                        new SavedMovie(file.ContentId, file.ContentId, file.Title, string.Empty, file.DownloadedAt, null, null),
+                        file,
+                        false));
+                _movies = saved.Concat(localOnly).OrderByDescending(item => item.IsSaved)
+                    .ThenByDescending(item => item.Movie.AddedAt).ToArray();
+                PruneSelection();
+            }
             _storage = await Storage.GetSnapshotAsync(cancellationToken);
             _jobs = Downloads.GetJobs();
             await InvokeAsync(StateHasChanged);

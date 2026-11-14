@@ -5,6 +5,7 @@
 @inject NuvioDownloader.Core.Settings.IApplicationSettingsStore SettingsStore
 @inject NuvioDownloader.Core.Settings.IUpdateControlClient UpdateControl
 @inject NuvioDownloader.Core.Settings.IIntegrationCredentialClient CredentialControl
+@inject NuvioDownloader.Core.Abstractions.ILibraryCheckPreferencesStore LibraryCheckPreferences
 @inject NavigationManager Navigation
 
 <PageTitle>Settings</PageTitle>
@@ -24,6 +25,24 @@
             Credential changes are not accepted over HTTP. Open Settings through the trusted HTTPS Cloudflared hostname.
         </div>
     }
+    <section class="settings-card">
+        <div class="settings-content">
+            <h2 class="h5">Library cache</h2>
+            <p class="muted">Movies are shown from the last complete local snapshot. Library checks only detect changes—they never download or delete movies. Source-size estimates are checked only when explicitly requested and expire after five minutes.</p>
+            <div class="mb-3" style="max-width: 26rem">
+                <label class="form-label" for="library-check-interval">Background check interval (5–1440 minutes)</label>
+                <div class="d-flex gap-2">
+                    <input id="library-check-interval" class="form-control" type="number" min="5" max="1440" @bind="_libraryCheckInterval" disabled="@_libraryCheckSaving" />
+                    <button class="btn btn-outline-primary text-nowrap" @onclick="SaveLibraryCheckIntervalAsync" disabled="@_libraryCheckSaving">Save interval</button>
+                </div>
+            </div>
+            @if (_libraryCheckMessage is not null)
+            {
+                <p class="small mb-2" role="status">@_libraryCheckMessage</p>
+            }
+            <p class="small muted mb-0">Checks run at startup and on this saved interval. Use <strong>Check Nuvio now</strong> on Movies for an immediate check. Scheduled checks back off after failures. Changing this interval applies to the next scheduled wait.</p>
+        </div>
+    </section>
     <section class="settings-card">
         <div class="settings-content">
             <h2 class="h5">Credentials</h2>
@@ -180,6 +199,9 @@
     private string? _statusMessage;
     private string? _credentialMessage;
     private bool _savingCredentials;
+    private int _libraryCheckInterval = 15;
+    private bool _libraryCheckSaving;
+    private string? _libraryCheckMessage;
     private string? _nuvioEmail;
     private string? _nuvioPassword;
     private string? _nuvioApiKey;
@@ -208,7 +230,39 @@
         _automaticUpdatesEnabled = _settings.AutomaticUpdatesEnabled;
         _updateFrequency = _settings.UpdateFrequency;
         _settingsCorrupt = result.IsCorrupt;
+        try
+        {
+            _libraryCheckInterval = await LibraryCheckPreferences.GetIntervalMinutesAsync();
+        }
+        catch
+        {
+            _libraryCheckMessage = "The saved library-check interval is unavailable or invalid.";
+        }
         await RefreshStatusAsync();
+    }
+
+    private async Task SaveLibraryCheckIntervalAsync()
+    {
+        if (!IsSecureAdminSession() || _libraryCheckSaving) return;
+        _libraryCheckSaving = true;
+        _libraryCheckMessage = null;
+        try
+        {
+            await LibraryCheckPreferences.SetIntervalMinutesAsync(_libraryCheckInterval);
+            _libraryCheckMessage = "Library-check interval saved. The next scheduled wait will use this value.";
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            _libraryCheckMessage = "Choose an interval between 5 and 1440 minutes.";
+        }
+        catch
+        {
+            _libraryCheckMessage = "The library-check interval could not be saved.";
+        }
+        finally
+        {
+            _libraryCheckSaving = false;
+        }
     }
 
     private string Configured(params string[] keys) =>

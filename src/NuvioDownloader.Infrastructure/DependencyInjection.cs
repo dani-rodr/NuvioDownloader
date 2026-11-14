@@ -10,6 +10,8 @@ using NuvioDownloader.Infrastructure.Maintenance;
 using NuvioDownloader.Infrastructure.Nuvio;
 using NuvioDownloader.Infrastructure.Storage;
 using NuvioDownloader.Infrastructure.Sources;
+using NuvioDownloader.Infrastructure.Library;
+using Microsoft.EntityFrameworkCore;
 
 namespace NuvioDownloader.Infrastructure;
 
@@ -52,7 +54,18 @@ public static class DependencyInjection
             options.RequireStorageMarkers = ParseOptionalBool(configuration["REQUIRE_MEDIA_STORAGE_MARKERS"], "REQUIRE_MEDIA_STORAGE_MARKERS") ?? false;
             options.StorageId = configuration["MEDIA_STORAGE_ID"] ?? string.Empty;
         });
+        var libraryCheckMinutes = ParseLong(configuration["LIBRARY_CHECK_INTERVAL_MINUTES"], "LIBRARY_CHECK_INTERVAL_MINUTES", 15);
+        if (libraryCheckMinutes is < 5 or > 1440)
+        {
+            throw new InvalidOperationException("LIBRARY_CHECK_INTERVAL_MINUTES must be between 5 and 1440.");
+        }
+        services.Configure<LibraryCheckOptions>(options => options.IntervalMinutes = (int)libraryCheckMinutes);
+        var profileGeneration = configuration["NUVIO_LIBRARY_PROFILE_GENERATION"] ?? "default";
+        var sourceGeneration = configuration["AIOSTREAMS_SOURCE_GENERATION"] ?? "default";
+        ValidateGeneration(profileGeneration, "NUVIO_LIBRARY_PROFILE_GENERATION");
+        ValidateGeneration(sourceGeneration, "AIOSTREAMS_SOURCE_GENERATION");
         var stateRoot = Path.GetFullPath(configuration["APP_STATE_DIR"] ?? "./data/state");
+        services.AddSingleton(new CacheGenerationStore(stateRoot, profileGeneration, sourceGeneration));
         services.Configure<MaintenanceControlOptions>(options =>
         {
             options.RequestPath = configuration["APP_MAINTENANCE_REQUEST_PATH"]
@@ -60,7 +73,9 @@ public static class DependencyInjection
             options.AcknowledgmentPath = configuration["APP_MAINTENANCE_ACK_PATH"]
                 ?? Path.Combine(stateRoot, "control", "maintenance-ack.json");
             options.InboxPath = configuration["APP_CONTROL_INBOX"] ?? Path.Combine(stateRoot, "control", "inbox");
-            options.StatusPath = configuration["APP_UPDATE_STATUS_PATH"] ?? Path.Combine(stateRoot, "control", "update-status.json");
+            options.StatusPath = configuration["APP_UPDATE_STATUS_PATH"] ?? Path.Combine(stateRoot, "control", "status", "update-status.json");
+            options.CredentialCacheAcknowledgmentPath = configuration["APP_CREDENTIAL_CACHE_ACK_PATH"]
+                ?? Path.Combine(Path.GetDirectoryName(options.StatusPath)!, "credential-cache-ack.json");
         });
 
         services.AddHttpClient(NuvioApiClient.HttpClientName, client =>
@@ -88,6 +103,22 @@ public static class DependencyInjection
         services.AddSingleton<IApplicationSettingsStore, JsonFileApplicationSettingsStore>();
         services.AddSingleton<IUpdateControlClient, FileUpdateControlClient>();
         services.AddSingleton<IIntegrationCredentialClient, FileIntegrationCredentialClient>();
+        var databasePath = Path.Combine(stateRoot, "nuvio.db");
+        var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadWriteCreate,
+            ForeignKeys = true,
+            DefaultTimeout = 5
+        }.ToString();
+        services.AddDbContextFactory<LibraryDbContext>(options => options.UseSqlite(connectionString, sqlite => sqlite.CommandTimeout(10)));
+        services.AddSingleton<ILibrarySnapshotStore, SqliteLibrarySnapshotStore>();
+        services.AddSingleton<ISourceSizeEstimateStore, SqliteSourceSizeEstimateStore>();
+        services.AddSingleton<ILibraryCheckPreferencesStore, SqliteLibraryCheckPreferencesStore>();
+        services.AddSingleton(TimeProvider.System);
+        services.AddHostedService<LibraryDatabaseInitializer>();
+        services.AddHostedService<CredentialCacheAcknowledgmentWorker>();
+        services.AddHostedService<LibraryCheckWorker>();
         services.AddSingleton<DownloadCoordinator>();
         services.AddSingleton<IDownloadCoordinator>(provider => provider.GetRequiredService<DownloadCoordinator>());
         services.AddHostedService(provider => provider.GetRequiredService<DownloadCoordinator>());
@@ -116,4 +147,12 @@ public static class DependencyInjection
             : bool.TryParse(value, out var parsed)
                 ? parsed
                 : throw new InvalidOperationException($"{name} must be true or false.");
+
+    private static void ValidateGeneration(string value, string name)
+    {
+        if (value.Length is 0 or > 128 || value.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_'))
+        {
+            throw new InvalidOperationException($"{name} must be a non-secret opaque identifier containing only letters, numbers, hyphens, or underscores.");
+        }
+    }
 }

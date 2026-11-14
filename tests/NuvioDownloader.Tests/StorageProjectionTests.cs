@@ -41,6 +41,8 @@ public sealed class StorageProjectionTests
         Assert.Equal(0, projection.UnknownSelectedCount);
         Assert.True(projection.OverCapacity);
         Assert.Equal(600, projection.UsedBytes);
+        Assert.Equal(0, projection.ProjectedFreeBytes);
+        Assert.Equal(100, projection.UsedPercent + projection.QueuedPercent + projection.SelectedPercent + projection.AvailablePercent);
     }
 
     [Fact]
@@ -54,6 +56,7 @@ public sealed class StorageProjectionTests
 
         Assert.Equal(3_000, projection.QueuedBytes);
         Assert.False(projection.OverCapacity);
+        Assert.Equal(2_000, projection.ProjectedFreeBytes);
     }
 
     [Fact]
@@ -65,7 +68,7 @@ public sealed class StorageProjectionTests
             [new("unknown", null)],
             stagingSharesMediaFilesystem: true);
 
-        Assert.Equal(100, projection.AvailableBytes);
+        Assert.Equal(0, projection.ProjectedFreeBytes);
         Assert.Equal(long.MaxValue, projection.QueuedBytes);
         Assert.Equal(1, projection.UnknownQueuedCount);
         Assert.Equal(1, projection.UnknownSelectedCount);
@@ -74,5 +77,6 @@ public sealed class StorageProjectionTests
         Assert.InRange(projection.QueuedPercent, 0, 100);
         Assert.InRange(projection.SelectedPercent, 0, 100);
         Assert.InRange(projection.AvailablePercent, 0, 100);
+        Assert.InRange(projection.UsedPercent + projection.QueuedPercent + projection.SelectedPercent + projection.AvailablePercent, 0, 100);
     }
 }

@@ -85,6 +85,7 @@ class UpdateHelper:
         self.state_path = self.control_dir / "update-helper-state.json"
         self.settings_path = self.state_dir / "app-settings.json"
         self.status_path = self.status_dir / "update-status.json"
+        self.credential_ack_path = self.status_dir / "credential-cache-ack.json"
         self.transaction_path = self.control_dir / "update-transaction.json"
         self.maintenance_request_path = self.maintenance_dir / "maintenance-request.json"
         self.maintenance_ack_path = self.ack_dir / "maintenance-ack.json"
@@ -308,18 +309,21 @@ class UpdateHelper:
         changes = request.payload.get("changes")
         clear = request.payload.get("clear")
         if request.payload.get("invalid") or not isinstance(changes, dict) or not isinstance(clear, list):
+            self._write_credential_ack(request.request_id, "CredentialRequestInvalid", resolved=True)
             return self._write_status("CredentialRequestInvalid", "The credential request was rejected.", settings, state, request.request_id)
 
         try:
             self._validate_credential_changes(changes, clear)
             self._validate_storage_markers()
         except HelperFailure as failure:
+            self._write_credential_ack(request.request_id, failure.code, resolved=True)
             return self._write_status(failure.code, "Credential update could not be validated.", settings, state, request.request_id)
 
         self._write_maintenance_request(request.request_id, operation="CredentialChange")
         self._write_status("Draining", "Waiting for active application work to finish.", settings, state, request.request_id)
         if not self._wait_for_idle(request.request_id):
             self._remove_maintenance_request()
+            self._write_credential_ack(request.request_id, "DeferredBusy", resolved=True)
             return self._write_status("DeferredBusy", "Application work did not become idle before the deadline; no credentials were changed.", settings, state, request.request_id)
 
         previous_env = self.env_path.read_bytes()
@@ -349,17 +353,31 @@ class UpdateHelper:
                 timeout_seconds=RESTART_ACK_TIMEOUT_SECONDS,
             ):
                 raise HelperFailure("ReadinessFailed")
+            self._write_credential_ack(request.request_id, "CredentialsApplied", resolved=True)
         except Exception:
             if self._restore_credentials(previous_env, request.request_id):
+                self._write_credential_ack(request.request_id, "CredentialsRolledBack", resolved=True)
                 self._remove_file_if_regular(self.transaction_path)
                 self._remove_maintenance_request()
                 return self._write_status("CredentialsRolledBack", "Credential changes failed after restart; the previous configuration was restored.", settings, state, request.request_id)
             self._mark_recovery_attempted()
+            self._write_credential_ack(request.request_id, "CredentialRecoveryRequired", resolved=False)
             return self._write_status("CredentialRecoveryRequired", "Credential recovery is required; maintenance remains closed.", settings, state, request.request_id)
 
         self._remove_file_if_regular(self.transaction_path)
         self._remove_maintenance_request()
         return self._write_status("CredentialsApplied", "Integration credentials were updated and the application restarted.", settings, state, request.request_id)
+
+    def _write_credential_ack(self, request_id: str, status: str, *, resolved: bool) -> None:
+        if not re.fullmatch(r"[0-9a-f]{32}", request_id):
+            raise HelperFailure("ControlStorageUnavailable")
+        self._atomic_json(self.credential_ack_path, {
+            "schemaVersion": 1,
+            "requestId": request_id,
+            "status": status,
+            "resolved": resolved,
+            "updatedAt": self.clock().isoformat(),
+        }, 0o640)
 
     def _restore_credentials(self, previous_env: bytes, request_id: str) -> bool:
         try:
@@ -481,6 +499,7 @@ class UpdateHelper:
                     self._mark_recovery_attempted(transaction)
                 settings = self._read_settings()
                 state = self._read_helper_state()
+                self._write_credential_ack(request_id, "CredentialRecoveryRequired", resolved=False)
                 return self._write_status(
                     "CredentialRecoveryRequired",
                     "Credential recovery is required; maintenance remains closed.",

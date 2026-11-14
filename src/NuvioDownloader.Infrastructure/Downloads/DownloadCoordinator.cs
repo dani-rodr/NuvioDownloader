@@ -18,7 +18,8 @@ public sealed class DownloadCoordinator(
     IHttpClientFactory httpClientFactory,
     IOptions<MediaOptions> mediaOptions,
     IApplicationEventLog eventLog,
-    IMaintenanceGate maintenanceGate) : BackgroundService, IDownloadCoordinator
+    IMaintenanceGate maintenanceGate,
+    ILibrarySnapshotStore librarySnapshots) : BackgroundService, IDownloadCoordinator
 {
     public const string HttpClientName = "download";
     private const long ProgressUpdateIntervalBytes = 2 * 1024 * 1024;
@@ -41,6 +42,12 @@ public sealed class DownloadCoordinator(
     {
         await _recoveryReady.Task.WaitAsync(cancellationToken);
         using var operation = maintenanceGate.EnterOperation("download queue admission");
+        await librarySnapshots.AdmitSavedMovieAsync(movie.ContentId,
+            admissionToken => EnqueueCurrentSavedMovieAsync(movie, admissionToken), cancellationToken);
+    }
+
+    private async Task EnqueueCurrentSavedMovieAsync(SavedMovie movie, CancellationToken cancellationToken)
+    {
         CancellationTokenSource? cancellation = null;
         var persisted = false;
         try

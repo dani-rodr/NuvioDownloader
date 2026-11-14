@@ -1,10 +1,13 @@
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using NuvioDownloader.Core.Settings;
+using NuvioDownloader.Infrastructure.Library;
 
 namespace NuvioDownloader.Infrastructure.Configuration;
 
-public sealed class FileIntegrationCredentialClient(IOptions<MaintenanceControlOptions> options) : IIntegrationCredentialClient
+public sealed class FileIntegrationCredentialClient(
+    IOptions<MaintenanceControlOptions> options,
+    CacheGenerationStore generations) : IIntegrationCredentialClient
 {
     private const int MaximumRequestBytes = 32 * 1024;
     private static readonly HashSet<string> AllowedKeys = new(StringComparer.Ordinal)
@@ -39,6 +42,11 @@ public sealed class FileIntegrationCredentialClient(IOptions<MaintenanceControlO
                 throw new InvalidOperationException("The secure configuration helper is not ready.");
             }
 
+            if (generations.Current.PendingRequestId is not null)
+            {
+                throw new InvalidOperationException("A previous credential change is still awaiting helper reconciliation.");
+            }
+
             var requestId = Guid.NewGuid().ToString("N");
             var destination = Path.Combine(InboxPath, $"credentials-{requestId}.json");
             var temporary = Path.Combine(InboxPath, $".credentials-{requestId}.tmp");
@@ -61,6 +69,10 @@ public sealed class FileIntegrationCredentialClient(IOptions<MaintenanceControlO
                     await stream.FlushAsync(cancellationToken);
                 }
 
+                var changedKeys = changes.Keys.Concat(clear).ToHashSet(StringComparer.Ordinal);
+                var libraryChanged = changedKeys.Overlaps(["NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY"]);
+                var sourcesChanged = changedKeys.Overlaps(["AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD"]);
+                generations.BeginCredentialChange(requestId, libraryChanged, sourcesChanged);
                 File.Move(temporary, destination);
             }
             finally

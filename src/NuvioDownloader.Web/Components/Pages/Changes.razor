@@ -1,0 +1,70 @@
+@page "/changes"
+@rendermode InteractiveServer
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
+@inject MovieLibraryService Library
+
+<PageTitle>Library Changes</PageTitle>
+
+<section class="page-heading">
+    <div>
+        <p class="eyebrow">NUVIO LIBRARY</p>
+        <h1>Changes</h1>
+        <p class="muted">Detected changes to saved-movie membership. Removed means no longer saved in Nuvio; local files are not deleted.</p>
+    </div>
+    <button class="btn btn-outline-secondary" @onclick="LoadAsync" disabled="@_loading">Refresh</button>
+</section>
+
+<div class="storage-card">
+    @if (_loading)
+    {
+        <p class="muted mb-0">Loading change history…</p>
+    }
+    else if (_error)
+    {
+        <p class="text-warning mb-0">Could not load library change history.</p>
+    }
+    else if (_changes.Count == 0)
+    {
+        <p class="muted mb-0">No changes detected yet. The first complete library check establishes a baseline and does not create change events.</p>
+    }
+    else
+    {
+        <div class="log-list">
+            @foreach (var change in _changes)
+            {
+                <article class="log-row" @key="(change.ContentId, change.ChangeType, change.DetectedAt)">
+                    <span class="status-badge @(change.ChangeType == "Added" ? "status-ready" : "status-error")">@change.ChangeType</span>
+                    <strong>@change.Title</strong>
+                    <span class="muted small">@change.DetectedAt.ToLocalTime().ToString("g")</span>
+                </article>
+            }
+        </div>
+    }
+    <p class="muted small mt-3 mb-0">History is retained for up to 90 days. This page never changes Nuvio or performs download/deletion actions.</p>
+</div>
+
+@code {
+    private IReadOnlyList<LibraryChange> _changes = [];
+    private bool _loading = true;
+    private bool _error;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = false;
+        try
+        {
+            _changes = await Library.GetChangesAsync();
+        }
+        catch
+        {
+            _error = true;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+}

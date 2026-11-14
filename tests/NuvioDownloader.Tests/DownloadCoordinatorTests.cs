@@ -351,7 +351,8 @@ public sealed class DownloadCoordinatorTests
                 MaximumDownloadBytes = maximumBytes
             }),
             new FakeEventLog(),
-            gate ?? new MaintenanceGate());
+            gate ?? new MaintenanceGate(),
+            new AlwaysSavedLibrarySnapshotStore());
 
     private static async Task WaitForTerminalJobAsync(DownloadCoordinator coordinator)
     {
