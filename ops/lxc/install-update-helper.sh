@@ -18,8 +18,8 @@ if [ "$(stat -c '%a' "$ROOT/.env")" != "600" ]; then
     echo "The deployment .env must have mode 0600." >&2
     exit 1
 fi
-if ! id 1000 >/dev/null 2>&1; then
-    echo "The app identity UID 1000 is unavailable." >&2
+if ! grep -Eq '^[[:space:]]*user:[[:space:]]*"?1000:1000"?[[:space:]]*$' "$ROOT/compose.lxc.yaml"; then
+    echo "The Compose app identity must remain numeric UID:GID 1000:1000." >&2
     exit 1
 fi
 for file in "$SCRIPT_SOURCE" "$SERVICE_SOURCE" "$TIMER_SOURCE"; do
