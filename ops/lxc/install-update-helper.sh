@@ -38,5 +38,4 @@ install -o root -g root -m 0644 "$SERVICE_SOURCE" /etc/systemd/system/nuvio-down
 install -o root -g root -m 0644 "$TIMER_SOURCE" /etc/systemd/system/nuvio-downloader-update.timer
 
 systemctl daemon-reload
-systemctl enable --now nuvio-downloader-update.timer
-echo "Updater timer installed. Application updates remain disabled until explicitly enabled in Settings."
+echo "Updater installed but not scheduled. Provision the GHCR credential, validate the deployed app and helper status, then enable the timer explicitly."

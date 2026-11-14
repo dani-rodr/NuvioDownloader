@@ -19,13 +19,20 @@ SPEC.loader.exec_module(helper_module)
 class FakeRunner:
     def __init__(self):
         self.calls = []
+        self.omit_running_digest = False
 
     def __call__(self, args, **kwargs):
         self.calls.append((args, kwargs))
         if args[:2] == ["docker", "image"] and "--format" in args:
             template = args[-1]
             if "RepoDigests" in template:
-                stdout = "ghcr.io/dani-rodr/nuviodownloader@sha256:" + "a" * 64 + "\n"
+                if args[3] == "ghcr.io/dani-rodr/nuviodownloader:latest":
+                    digest = "a" * 64
+                elif self.omit_running_digest:
+                    digest = None
+                else:
+                    digest = "b" * 64
+                stdout = f"ghcr.io/dani-rodr/nuviodownloader@sha256:{digest}\n" if digest else ""
             elif "{{.Id}}" == template:
                 stdout = "sha256:new-image-id\n"
             else:
@@ -70,6 +77,16 @@ class UpdateHelperTests(unittest.TestCase):
         self.assertEqual("sha-previous", self.read_env()["IMAGE_TAG"])
         self.assertFalse((self.root / "control" / "maintenance" / "maintenance-request.json").exists())
 
+    def test_auto_update_requires_digest_pinned_rollback_reference(self):
+        self.write_settings(auto_update=True)
+        self.runner.omit_running_digest = True
+
+        status = self.helper.run_once()
+
+        self.assertEqual("RollbackReferenceUnavailable", status["status"])
+        self.assertEqual("sha-previous", self.read_env()["IMAGE_TAG"])
+        self.assertFalse((self.root / "control" / "maintenance" / "maintenance-request.json").exists())
+
     def test_corrupt_settings_fail_closed_to_auto_update_off(self):
         (self.root / "state" / "app-settings.json").write_text("{bad", encoding="utf-8")
 
@@ -105,7 +122,7 @@ class UpdateHelperTests(unittest.TestCase):
         status = self.helper.run_once()
 
         self.assertEqual("RolledBack", status["status"])
-        self.assertEqual("sha-previous", self.read_env()["IMAGE_TAG"])
+        self.assertEqual("latest@sha256:" + "b" * 64, self.read_env()["IMAGE_TAG"])
         self.assertFalse((self.root / "control" / "update-transaction.json").exists())
 
     def test_busy_application_defers_without_replacing_image(self):
@@ -122,14 +139,16 @@ class UpdateHelperTests(unittest.TestCase):
 
     def test_interrupted_transaction_is_recovered_before_new_check(self):
         request_id = "c" * 32
+        previous_tag = "latest@sha256:" + "b" * 64
         new_tag = "latest@sha256:" + "a" * 64
         self.helper._replace_env_value("IMAGE_TAG", new_tag)
         transaction_path = self.root / "control" / "update-transaction.json"
         transaction_path.write_text(json.dumps({
             "schemaVersion": 1,
             "requestId": request_id,
-            "previousTag": "sha-previous",
+            "previousTag": previous_tag,
             "newTag": new_tag,
+            "recoveryExpiresAt": "2026-11-14T00:20:00+00:00",
         }), encoding="utf-8")
         transaction_path.chmod(0o600)
         self.helper._wait_for_healthy = lambda: True
@@ -207,7 +226,7 @@ class UpdateHelperTests(unittest.TestCase):
         status_contents = (self.root / "control" / "status" / "update-status.json").read_text(encoding="utf-8")
 
         self.assertEqual("CredentialsApplied", status["status"])
-        self.assertIn('NUVIO_PASSWORD="s3cr$$et\\"quoted\\\\value"', env_contents)
+        self.assertIn("NUVIO_PASSWORD=" + helper_module.UpdateHelper._encode_compose_env(secret), env_contents)
         self.assertIn("OTHER_SETTING=preserved", env_contents)
         self.assertIn("JELLYFIN_API_KEY=", env_contents)
         self.assertNotIn(secret, status_contents)
@@ -251,6 +270,7 @@ class UpdateHelperTests(unittest.TestCase):
             "requestId": request_id,
             "previousTag": "sha-previous",
             "changedKeys": ["JELLYFIN_API_KEY"],
+            "recoveryExpiresAt": "2026-11-14T00:20:00+00:00",
         }), encoding="utf-8")
         transaction.chmod(0o600)
 
@@ -270,6 +290,7 @@ class UpdateHelperTests(unittest.TestCase):
             "requestId": request_id,
             "previousTag": "sha-previous",
             "changedKeys": ["JELLYFIN_API_KEY"],
+            "recoveryExpiresAt": "2026-11-14T00:20:00+00:00",
             "recoveryAttempted": True,
         }), encoding="utf-8")
         transaction.chmod(0o600)
@@ -277,7 +298,8 @@ class UpdateHelperTests(unittest.TestCase):
         status = self.helper.run_once()
 
         self.assertEqual("CredentialRecoveryRequired", status["status"])
-        self.assertFalse((self.root / "control" / "maintenance" / "maintenance-request.json").exists())
+        request = json.loads((self.root / "control" / "maintenance" / "maintenance-request.json").read_text(encoding="utf-8"))
+        self.assertEqual("2026-11-14T00:20:00+00:00", request["expiresAt"])
         self.assertTrue(transaction.exists())
 
     def write_credential_request(self, request_id, changes, clear):

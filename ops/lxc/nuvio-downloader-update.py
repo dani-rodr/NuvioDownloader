@@ -25,11 +25,13 @@ MAX_REQUEST_BYTES = 4096
 MAX_CREDENTIAL_REQUEST_BYTES = 32 * 1024
 CHECK_TIMEOUT_SECONDS = 180
 DRAIN_TIMEOUT_SECONDS = 15 * 60
+OPERATION_TIMEOUT_SECONDS = 20 * 60
 READINESS_TIMEOUT_SECONDS = 180
 RESTART_ACK_TIMEOUT_SECONDS = 60
 FREQUENCY_MINUTES = {0: 15, 1: 60, 2: 360, 3: 1440}
 DIGEST_PATTERN = re.compile(r"^ghcr\.io/dani-rodr/nuviodownloader@sha256:[0-9a-f]{64}$")
 TAG_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,128}(?:@sha256:[0-9a-f]{64})?$")
+DIGEST_PIN_PATTERN = re.compile(r"^latest@sha256:[0-9a-f]{64}$")
 INTEGRATION_KEYS = {
     "NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY",
     "AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD",
@@ -130,7 +132,6 @@ class UpdateHelper:
             latest_digest = self._latest_digest()
             running_image_id = self._running_image_id()
             latest_image_id = self._latest_image_id()
-            old_tag = self._read_env_value("IMAGE_TAG")
             available = latest_image_id != running_image_id
             self._record_check(now)
             state["lastCheckAt"] = now.isoformat()
@@ -139,7 +140,17 @@ class UpdateHelper:
                 return self._write_status("UpToDate", "The installed image is current.", settings, state, request_id, latest_digest)
 
             if settings.valid and settings.auto_update:
-                return self._apply_update(old_tag, latest_digest, settings, state, request_id)
+                previous_digest = self._running_digest(running_image_id)
+                if previous_digest is None:
+                    return self._write_status(
+                        "RollbackReferenceUnavailable",
+                        "A digest-pinned rollback reference could not be confirmed; the update was not applied.",
+                        settings,
+                        state,
+                        request_id,
+                        latest_digest,
+                    )
+                return self._apply_update(f"latest@{previous_digest}", latest_digest, settings, state, request_id)
 
             return self._write_status("UpdateAvailable", "A newer image is available; automatic application is off.", settings, state, request_id, latest_digest)
 
@@ -215,6 +226,17 @@ class UpdateHelper:
     def _latest_image_id(self) -> str:
         return self._docker(["image", "inspect", f"{IMAGE}:latest", "--format", "{{.Id}}"], capture=True).strip()
 
+    def _running_digest(self, image_id: str) -> str | None:
+        output = self._docker(
+            ["image", "inspect", image_id, "--format", "{{range .RepoDigests}}{{println .}}{{end}}"],
+            capture=True,
+        )
+        for line in output.splitlines():
+            candidate = line.strip()
+            if DIGEST_PATTERN.fullmatch(candidate):
+                return candidate.rsplit("@", 1)[1]
+        return None
+
     def _apply_update(
         self,
         previous_tag: str,
@@ -223,7 +245,7 @@ class UpdateHelper:
         state: dict[str, object],
         request_id: str | None,
     ) -> dict[str, object]:
-        if not TAG_PATTERN.fullmatch(previous_tag) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        if not DIGEST_PIN_PATTERN.fullmatch(previous_tag) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             raise HelperFailure("ImageReferenceInvalid")
         self._validate_storage_markers()
         self._compose(["config", "--quiet"])
@@ -240,9 +262,14 @@ class UpdateHelper:
             "requestId": request_id,
             "previousTag": previous_tag,
             "newTag": new_tag,
+            "recoveryExpiresAt": (self.clock() + timedelta(seconds=OPERATION_TIMEOUT_SECONDS)).isoformat(),
             "recoveryAttempted": False,
         }, 0o600)
         try:
+            self._write_maintenance_request(
+                request_id,
+                expires_at=self._transaction_recovery_expiry(),
+            )
             self._replace_env_value("IMAGE_TAG", new_tag)
             self._compose(["config", "--quiet"])
             self._remove_stale_acknowledgment()
@@ -299,9 +326,15 @@ class UpdateHelper:
             "requestId": request.request_id,
             "previousTag": previous_tag,
             "changedKeys": sorted(set(changes) | set(clear)),
+            "recoveryExpiresAt": (self.clock() + timedelta(seconds=OPERATION_TIMEOUT_SECONDS)).isoformat(),
             "recoveryAttempted": False,
         }, 0o600)
         try:
+            self._write_maintenance_request(
+                request.request_id,
+                operation="CredentialChange",
+                expires_at=self._transaction_recovery_expiry(),
+            )
             self._replace_integration_values(changes, clear)
             self._compose(["config", "--quiet"])
             self._remove_stale_acknowledgment()
@@ -408,8 +441,7 @@ class UpdateHelper:
     def _encode_compose_env(value: str) -> str:
         if not value:
             return ""
-        escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$")
-        return f'"{escaped}"'
+        return "'" + value.replace("'", "\\'") + "'"
 
     def _recover_transaction(self) -> dict[str, object] | None:
         try:
@@ -434,8 +466,14 @@ class UpdateHelper:
                     or any(key not in INTEGRATION_KEYS for key in changed_keys)
                     or not isinstance(transaction.get("recoveryAttempted", False), bool)):
                     raise ValueError
+                recovery_expiry = self._parse_recovery_expiry(transaction)
+                if recovery_expiry > self.clock():
+                    self._write_maintenance_request(
+                        request_id,
+                        operation="CredentialChange",
+                        expires_at=recovery_expiry,
+                    )
                 if not transaction.get("recoveryAttempted", False):
-                    self._write_maintenance_request(request_id, operation="CredentialChange")
                     self._mark_recovery_attempted(transaction)
                 settings = self._read_settings()
                 state = self._read_helper_state()
@@ -450,20 +488,28 @@ class UpdateHelper:
             new_tag = transaction["newTag"]
             request_id = transaction["requestId"]
             if (transaction.get("schemaVersion") != 1
-                or not TAG_PATTERN.fullmatch(previous_tag)
-                or not TAG_PATTERN.fullmatch(new_tag)
-                or not re.fullmatch(r"[0-9a-f]{32}", request_id)
-                or not isinstance(transaction.get("recoveryAttempted", False), bool)):
+                    or not DIGEST_PIN_PATTERN.fullmatch(previous_tag)
+                    or not DIGEST_PIN_PATTERN.fullmatch(new_tag)
+                    or not re.fullmatch(r"[0-9a-f]{32}", request_id)
+                    or not isinstance(transaction.get("recoveryAttempted", False), bool)):
                 raise ValueError
+            recovery_expiry = self._parse_recovery_expiry(transaction)
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
             raise HelperFailure("UpdateRecoveryRequired") from None
 
         if transaction.get("recoveryAttempted", False):
+            if recovery_expiry > self.clock():
+                self._write_maintenance_request(request_id, expires_at=recovery_expiry)
             settings = self._read_settings()
             state = self._read_helper_state()
             return self._write_status("RollbackFailed", "The interrupted update requires operator attention.", settings, state, request_id)
 
         self._mark_recovery_attempted(transaction)
+        if recovery_expiry <= self.clock():
+            settings = self._read_settings()
+            state = self._read_helper_state()
+            return self._write_status("RollbackFailed", "The interrupted update lease expired; operator attention is required.", settings, state, request_id)
+        self._write_maintenance_request(request_id, expires_at=recovery_expiry)
         current_tag = self._read_env_value("IMAGE_TAG")
         if current_tag == new_tag and self._wait_for_healthy():
             if not self._wait_for_idle(
@@ -502,8 +548,31 @@ class UpdateHelper:
                 raise HelperFailure("UpdateRecoveryRequired") from None
         if not isinstance(transaction, dict):
             raise HelperFailure("UpdateRecoveryRequired")
+        self._parse_recovery_expiry(transaction)
         transaction["recoveryAttempted"] = True
         self._atomic_json(self.transaction_path, transaction, 0o600)
+
+    def _transaction_recovery_expiry(self) -> datetime:
+        try:
+            transaction = json.loads(self.transaction_path.read_text(encoding="utf-8"))
+            return self._parse_recovery_expiry(transaction)
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            raise HelperFailure("UpdateRecoveryRequired") from None
+
+    @staticmethod
+    def _parse_recovery_expiry(transaction: dict[str, object]) -> datetime:
+        if not isinstance(transaction, dict):
+            raise ValueError
+        raw = transaction.get("recoveryExpiresAt")
+        if not isinstance(raw, str):
+            raise ValueError
+        try:
+            expiry = datetime.fromisoformat(raw)
+        except ValueError:
+            raise ValueError from None
+        if expiry.tzinfo is None:
+            raise ValueError
+        return expiry
 
     def _rollback(self, previous_tag: str, request_id: str) -> bool:
         try:
@@ -535,12 +604,17 @@ class UpdateHelper:
             except OSError:
                 raise HelperFailure("MediaStorageMarkerMismatch") from None
 
-    def _write_maintenance_request(self, request_id: str, operation: str = "Update") -> None:
+    def _write_maintenance_request(
+        self,
+        request_id: str,
+        operation: str = "Update",
+        expires_at: datetime | None = None,
+    ) -> None:
         payload = {
             "schemaVersion": 1,
             "requestId": request_id,
             "operation": operation,
-            "expiresAt": (self.clock() + timedelta(seconds=DRAIN_TIMEOUT_SECONDS)).isoformat(),
+            "expiresAt": (expires_at or (self.clock() + timedelta(seconds=DRAIN_TIMEOUT_SECONDS))).isoformat(),
         }
         self._atomic_json(self.maintenance_request_path, payload, 0o640)
 
@@ -839,7 +913,8 @@ class UpdateHelper:
         payload: dict[str, object] = {
             "schemaVersion": 1,
             "helperAvailable": self._registry_token_available() and status in {
-                "Waiting", "UpToDate", "UpdateAvailable", "Draining", "Updated", "RolledBack", "DeferredBusy"
+                "Waiting", "UpToDate", "UpdateAvailable", "Draining", "Updated", "RolledBack", "DeferredBusy",
+                "RollbackReferenceUnavailable"
             },
             "credentialEditorAvailable": self.enforce_root_security and status not in {
                 "ControlStorageUnavailable", "ConfigurationUnavailable", "ConfigurationPermissionsInvalid",
@@ -874,6 +949,7 @@ class UpdateHelper:
             "ComposeUnavailable": "Docker Compose is unavailable.",
             "ComposeOperationFailed": "The deployment configuration could not be validated or applied.",
             "ImageDigestUnavailable": "The registry image digest could not be determined.",
+            "RollbackReferenceUnavailable": "A digest-pinned rollback reference could not be confirmed; the update was not applied.",
             "ImageReferenceInvalid": "The configured image reference is invalid.",
             "MediaStorageUnavailable": "The expected SSD mount is unavailable.",
             "MediaStorageMarkerMismatch": "The SSD identity markers do not match.",

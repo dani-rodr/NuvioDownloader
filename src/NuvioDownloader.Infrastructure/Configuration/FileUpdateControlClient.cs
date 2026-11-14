@@ -14,7 +14,7 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         "ComposeUnavailable", "ComposeOperationFailed", "ImageDigestUnavailable", "MediaStorageUnavailable",
         "MediaStorageMarkerMismatch", "ReadinessFailed", "RollbackFailed", "UnexpectedFailure",
         "ControlStorageUnavailable", "ConfigurationUnavailable", "ConfigurationPermissionsInvalid", "UpdateRecoveryRequired", "MaintenanceReleaseFailed",
-        "CredentialRequestInvalid", "CredentialsApplied", "CredentialsRolledBack", "CredentialRecoveryRequired"
+        "CredentialRequestInvalid", "CredentialsApplied", "CredentialsRolledBack", "CredentialRecoveryRequired", "RollbackReferenceUnavailable"
     };
     private static readonly IReadOnlyDictionary<string, string> SafeMessages = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -33,6 +33,7 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         ["ComposeUnavailable"] = "Docker Compose is unavailable.",
         ["ComposeOperationFailed"] = "The deployment configuration could not be validated or applied.",
         ["ImageDigestUnavailable"] = "The registry image digest could not be determined.",
+        ["RollbackReferenceUnavailable"] = "A digest-pinned rollback reference could not be confirmed; the update was not applied.",
         ["MediaStorageUnavailable"] = "The expected SSD mount is unavailable.",
         ["MediaStorageMarkerMismatch"] = "The SSD identity markers do not match.",
         ["ReadinessFailed"] = "The updated container did not become ready.",
