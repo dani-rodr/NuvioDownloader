@@ -1,0 +1,30 @@
+@page "/settings"
+@rendermode InteractiveServer
+
+<PageTitle>Settings</PageTitle>
+
+<section class="movies-page">
+    <header class="page-heading">
+        <div>
+            <p class="eyebrow">APPLICATION CONFIGURATION</p>
+            <h1>Settings</h1>
+            <p class="muted">Manage integrations and application updates.</p>
+        </div>
+    </header>
+
+    <div class="alert alert-warning" role="alert">
+        Settings are not enabled yet. This service currently uses plain HTTP; credential entry and administrative changes must wait until trusted HTTPS or a secure tunnel and administrator authentication are configured.
+    </div>
+    <section class="card mb-3">
+        <div class="card-body">
+            <h2 class="h5">Credentials</h2>
+            <p class="mb-0">Nuvio, AIOStreams, Jellyfin, and Home Assistant credentials will be write-only here. Existing values will not be displayed.</p>
+        </div>
+    </section>
+    <section class="card">
+        <div class="card-body">
+            <h2 class="h5">Application updates</h2>
+            <p class="mb-0">Automatic updates will be off by default. Scheduled and manual update checks are not available until the safe LXC updater is installed.</p>
+        </div>
+    </section>
+</section>

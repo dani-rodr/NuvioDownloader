@@ -2,13 +2,13 @@
 @rendermode InteractiveServer
 @implements IAsyncDisposable
 
-<PageTitle>Saved movies</PageTitle>
+<PageTitle>Movies</PageTitle>
 
 <div class="movies-page">
     <header class="page-heading">
         <div>
             <p class="eyebrow">NUVIO LIBRARY</p>
-            <h1>Saved movies</h1>
+            <h1>Movies</h1>
             <p class="muted">Download a saved movie to this machine. Downloads are never started automatically.</p>
         </div>
         <button class="btn btn-primary refresh-button" @onclick="RefreshAsync" disabled="@_loading">

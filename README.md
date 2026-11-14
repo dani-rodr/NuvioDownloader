@@ -31,7 +31,7 @@ Automatic sync is intentionally not enabled. The same application operations are
    dotnet run --project src/NuvioDownloader.Web
    ```
 
-The app loads `.env` only when a process environment variable with the same name is not already set. Use a shell or deployment environment variable to override local settings. `ADMIN_USERNAME` and `ADMIN_PASSWORD_HASH` are reserved for the protected Settings login; do not enter credentials until the authentication feature is deployed. They must never be shown in the UI or logs, and there is no default administrator account.
+The app loads `.env` only when a process environment variable with the same name is not already set. Use a shell or deployment environment variable to override local settings. `ADMIN_USERNAME` and `ADMIN_PASSWORD` are reserved for the protected Settings login; protect `.env` with restrictive permissions. These values must never be shown in the UI or logs, and there is no default administrator account. Do not send credentials until trusted HTTPS or a secure tunnel is configured.
 
 ## Run with Docker
 
