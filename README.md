@@ -155,6 +155,9 @@ This workspace task also sets **Ctrl+B** as your personal VS Code shortcut for *
 ## Current behavior and safety
 
 - The Movies page loads Nuvio's saved library and filters it to movies.
+- The web UI uses a dark-only responsive layout. Movies can be selected individually or as a visible group; bulk download queues eligible selections through the existing coordinator, while bulk deletion confirms only registered app-managed files. Nuvio library entries are never deleted.
+- The media-disk projection separates current use, known queued/active demand, known selected demand, and available space. It uses only job snapshots and fresh per-movie source previews already checked explicitly in the UI; unknown sizes remain unknown. It does not perform size lookups, cache estimates, reserve capacity, or credit projected deletions.
+- Settings keeps integration secrets write-only and Jellyfin/Home Assistant are configuration-only placeholders. Logs display the existing bounded redacted event data. Sign-out requires confirmation; login retains the HTTPS, antiforgery, rate-limit, and administrator protections.
 - Download is manual. Only AIOStreams results marked cached, associated with a named source, and containing an HTTPS URL are eligible; source names indicating Jellyfin, a local library, or Nuvio are skipped.
 - Downloads run in a hosted worker, enforce a maximum size and storage reserve on staging and destination, validate a video stream with `ffprobe`, and publish through a destination-filesystem partial file without overwriting an existing file.
 - The app stores its managed-file registry under `APP_STATE_DIR`. Delete-local is available only for files in that registry; it does not unsave items from Nuvio.

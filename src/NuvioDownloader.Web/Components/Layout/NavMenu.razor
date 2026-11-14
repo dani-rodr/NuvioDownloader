@@ -1,36 +1,31 @@
-﻿<script type="module" src="@Assets["Components/Layout/NavMenu.razor.js"]"></script>
-
-<div class="top-row ps-3 navbar navbar-dark">
-    <div class="container-fluid">
-        <a class="navbar-brand" href="">Nuvio Downloader</a>
-    </div>
+﻿<div class="top-row">
+    <a class="navbar-brand" href="/">◈ Nuvio Downloader</a>
 </div>
+<nav class="nav-links" aria-label="Main navigation">
+    <div class="nav-item"><NavLink class="nav-link" href="" Match="NavLinkMatch.All"><span class="nav-icon" aria-hidden="true">▣</span> Movies</NavLink></div>
+    <div class="nav-item"><NavLink class="nav-link" href="settings"><span class="nav-icon" aria-hidden="true">⚙</span> Settings</NavLink></div>
+    <div class="nav-item"><NavLink class="nav-link" href="logs"><span class="nav-icon" aria-hidden="true">≡</span> Logs</NavLink></div>
+    <div class="nav-item"><button class="nav-link nav-signout" @onclick="() => _showSignOut = true"><span class="nav-icon" aria-hidden="true">↪</span> Sign out</button></div>
+</nav>
 
-<nav-menu>
-    <input type="checkbox" title="Navigation menu" class="navbar-toggler" />
-
-    <div class="nav-scrollable">
-        <nav class="nav flex-column">
-            <div class="nav-item px-3">
-                <NavLink class="nav-link" href="" Match="NavLinkMatch.All">
-                    <span class="bi bi-film" aria-hidden="true"></span> Movies
-                </NavLink>
+@if (_showSignOut)
+{
+    <div class="modal-backdrop" @onclick="CloseSignOut">
+        <section class="confirm-dialog signout-dialog" role="dialog" aria-modal="true" aria-labelledby="signout-title" @onclick:stopPropagation>
+            <h2 id="signout-title">Sign out?</h2>
+            <p>You’ll need to sign in again to manage your movie library and settings.</p>
+            <div class="confirm-actions">
+                <button class="btn btn-outline-secondary" @onclick="CloseSignOut">Cancel</button>
+                <form class="signout-form" method="post" action="/admin/logout">
+                    <AntiforgeryToken />
+                    <button class="btn btn-primary" type="submit">Sign out</button>
+                </form>
             </div>
-            <div class="nav-item px-3">
-                <NavLink class="nav-link" href="settings">
-                    <span class="bi bi-gear" aria-hidden="true"></span> Settings
-                </NavLink>
-            </div>
-            <div class="nav-item px-3">
-                <NavLink class="nav-link" href="logs">
-                    <span class="bi bi-journal-text" aria-hidden="true"></span> Logs
-                </NavLink>
-            </div>
-            <div class="nav-item px-3">
-                <a class="nav-link" href="/admin/logout" target="_top">
-                    <span class="bi bi-box-arrow-right" aria-hidden="true"></span> Sign out
-                </a>
-            </div>
-        </nav>
+        </section>
     </div>
-</nav-menu>
+}
+
+@code {
+    private bool _showSignOut;
+    private void CloseSignOut() => _showSignOut = false;
+}

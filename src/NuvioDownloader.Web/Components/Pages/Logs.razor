@@ -17,7 +17,7 @@
         </button>
     </header>
 
-    <div class="mb-3">
+    <div class="mb-3" style="max-width:16rem">
         <label class="form-label" for="severity-filter">Severity</label>
         <select id="severity-filter" class="form-select" style="max-width: 16rem" @bind="_severity">
             <option value="All">All levels</option>
@@ -33,26 +33,24 @@
     }
     else if (_events.Count == 0)
     {
-        <div class="alert alert-light" role="status">No application events have been recorded yet.</div>
+        <div class="empty-state" role="status">No application events match this filter.</div>
     }
     else
     {
-        <div class="list-group">
+        <div class="log-list">
             @foreach (var entry in FilteredEvents)
             {
-                <article class="list-group-item">
-                    <div class="d-flex justify-content-between flex-wrap gap-2">
-                        <strong>@entry.Code</strong>
+                <article class="log-entry">
+                    <div class="log-entry-meta">
                         <span class="badge @SeverityClass(entry.Severity)">@entry.Severity</span>
-                    </div>
-                    <p class="mb-1">@entry.Message</p>
-                    <small class="text-body-secondary">
                         <time datetime="@entry.Timestamp.ToString("O")">@entry.Timestamp.ToLocalTime().ToString("g")</time>
                         @if (!string.IsNullOrWhiteSpace(entry.MovieTitle))
                         {
-                            <span> · @entry.MovieTitle</span>
+                            <span>· @entry.MovieTitle</span>
                         }
-                    </small>
+                        <code>@entry.Code</code>
+                    </div>
+                    <p class="mb-1">@entry.Message</p>
                 </article>
             }
         </div>
@@ -91,8 +89,8 @@
 
     private static string SeverityClass(string severity) => severity.ToUpperInvariant() switch
     {
-        "ERROR" => "text-bg-danger",
-        "WARNING" => "text-bg-warning",
-        _ => "text-bg-secondary"
+        "ERROR" => "severity-error",
+        "WARNING" => "severity-warning",
+        _ => "severity-information"
     };
 }
