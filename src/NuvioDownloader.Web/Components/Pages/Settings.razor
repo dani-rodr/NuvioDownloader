@@ -110,11 +110,11 @@
             <h2 class="h5">Application updates</h2>
             <div class="form-check form-switch mb-3">
                 <input id="auto-updates" class="form-check-input" type="checkbox" @bind="_automaticUpdatesEnabled" disabled="@(!_status.HelperAvailable || _settingsCorrupt)" />
-                <label class="form-check-label" for="auto-updates">Automatically apply updates (off by default)</label>
+                <label class="form-check-label" for="auto-updates">Automatically apply updates (on by default)</label>
             </div>
             <div class="mb-3" style="max-width: 20rem">
                 <label class="form-label" for="update-frequency">Check frequency</label>
-                <select id="update-frequency" class="form-select" @bind="_updateFrequency" disabled="@(!_status.HelperAvailable)">
+                <select id="update-frequency" class="form-select" @bind="_updateFrequency" disabled="@(!_status.HelperAvailable || _settingsCorrupt)">
                     <option value="FifteenMinutes">Every 15 minutes</option>
                     <option value="Hourly">Hourly</option>
                     <option value="EverySixHours">Every 6 hours</option>

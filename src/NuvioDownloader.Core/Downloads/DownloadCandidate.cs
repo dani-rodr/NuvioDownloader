@@ -16,6 +16,7 @@ public sealed record SourceSearchResult(
 public enum DownloadStatus
 {
     Queued,
+    Paused,
     Searching,
     Downloading,
     Validating,

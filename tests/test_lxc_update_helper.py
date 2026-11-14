@@ -68,7 +68,8 @@ class UpdateHelperTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_check_reports_available_image_without_applying_when_disabled(self):
+    def test_check_reports_available_image_without_applying_when_explicitly_disabled(self):
+        self.write_settings(auto_update=False)
         status = self.helper.run_once()
 
         self.assertEqual("UpdateAvailable", status["status"])
@@ -76,6 +77,18 @@ class UpdateHelperTests(unittest.TestCase):
         self.assertIn("availableDigest", status)
         self.assertEqual("sha-previous", self.read_env()["IMAGE_TAG"])
         self.assertFalse((self.root / "control" / "maintenance" / "maintenance-request.json").exists())
+
+    def test_missing_settings_enable_automatic_updates_by_default(self):
+        self.helper._validate_storage_markers = lambda: None
+        self.helper._wait_for_idle = lambda *args, **kwargs: True
+        self.helper._wait_for_healthy = lambda: True
+        self.helper._container_started_at = lambda: self.helper.clock()
+
+        status = self.helper.run_once()
+
+        self.assertEqual("Updated", status["status"])
+        self.assertTrue(status["automaticUpdatesEnabled"])
+        self.assertEqual("latest@sha256:" + "a" * 64, self.read_env()["IMAGE_TAG"])
 
     def test_auto_update_requires_digest_pinned_rollback_reference(self):
         self.write_settings(auto_update=True)
@@ -96,10 +109,43 @@ class UpdateHelperTests(unittest.TestCase):
         self.assertFalse(status["automaticUpdatesEnabled"])
         self.assertEqual("sha-previous", self.read_env()["IMAGE_TAG"])
 
+    def test_incomplete_settings_fail_closed_to_auto_update_off(self):
+        (self.root / "state" / "app-settings.json").write_text(
+            json.dumps({"schemaVersion": 1}), encoding="utf-8"
+        )
+
+        result = self.helper._read_settings()
+
+        self.assertFalse(result.auto_update)
+        self.assertFalse(result.valid)
+
+    def test_non_object_settings_fail_closed_to_auto_update_off(self):
+        (self.root / "state" / "app-settings.json").write_text("[]", encoding="utf-8")
+
+        result = self.helper._read_settings()
+
+        self.assertFalse(result.auto_update)
+        self.assertFalse(result.valid)
+
+    def test_unsupported_or_boolean_schema_version_fails_closed(self):
+        for schema_version in (2, True):
+            with self.subTest(schema_version=schema_version):
+                (self.root / "state" / "app-settings.json").write_text(json.dumps({
+                    "schemaVersion": schema_version,
+                    "automaticUpdatesEnabled": True,
+                    "updateFrequency": 0,
+                }), encoding="utf-8")
+
+                result = self.helper._read_settings()
+
+                self.assertFalse(result.auto_update)
+                self.assertFalse(result.valid)
+
     def test_update_waits_for_drain_then_pins_digest_and_releases_request(self):
         self.write_settings(auto_update=True)
         self.helper._validate_storage_markers = lambda: None
-        self.helper._wait_for_idle = lambda *args, **kwargs: True
+        idle_calls = []
+        self.helper._wait_for_idle = lambda *args, **kwargs: idle_calls.append((args, kwargs)) or True
         self.helper._wait_for_healthy = lambda: True
         self.helper._container_started_at = lambda: self.helper.clock()
 
@@ -110,11 +156,15 @@ class UpdateHelperTests(unittest.TestCase):
         self.assertEqual(expected, self.read_env()["IMAGE_TAG"])
         self.assertFalse((self.root / "control" / "maintenance" / "maintenance-request.json").exists())
         self.assertFalse((self.root / "control" / "update-transaction.json").exists())
+        self.assertEqual(2, len(idle_calls))
+        self.assertEqual(self.helper.clock(), idle_calls[1][1]["not_before"])
+        self.assertEqual(helper_module.RESTART_ACK_TIMEOUT_SECONDS, idle_calls[1][1]["timeout_seconds"])
 
     def test_failed_readiness_restores_previous_image_reference(self):
         self.write_settings(auto_update=True)
         self.helper._validate_storage_markers = lambda: None
-        self.helper._wait_for_idle = lambda *args, **kwargs: True
+        idle_calls = []
+        self.helper._wait_for_idle = lambda *args, **kwargs: idle_calls.append((args, kwargs)) or True
         readiness = iter([False, True])
         self.helper._wait_for_healthy = lambda: next(readiness)
         self.helper._container_started_at = lambda: self.helper.clock()
@@ -124,6 +174,9 @@ class UpdateHelperTests(unittest.TestCase):
         self.assertEqual("RolledBack", status["status"])
         self.assertEqual("latest@sha256:" + "b" * 64, self.read_env()["IMAGE_TAG"])
         self.assertFalse((self.root / "control" / "update-transaction.json").exists())
+        self.assertEqual(2, len(idle_calls))
+        self.assertEqual(self.helper.clock(), idle_calls[1][1]["not_before"])
+        self.assertEqual(helper_module.RESTART_ACK_TIMEOUT_SECONDS, idle_calls[1][1]["timeout_seconds"])
 
     def test_busy_application_defers_without_replacing_image(self):
         self.write_settings(auto_update=True)

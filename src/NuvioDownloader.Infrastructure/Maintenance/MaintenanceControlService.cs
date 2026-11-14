@@ -6,6 +6,7 @@ using NuvioDownloader.Core.Abstractions;
 using NuvioDownloader.Core.Logging;
 using NuvioDownloader.Core.Settings;
 using NuvioDownloader.Infrastructure.Configuration;
+using NuvioDownloader.Infrastructure.Downloads;
 
 namespace NuvioDownloader.Infrastructure.Maintenance;
 
@@ -13,7 +14,8 @@ public sealed class MaintenanceControlService(
     IMaintenanceGate gate,
     IOptions<MaintenanceControlOptions> controlOptions,
     IApplicationEventLog eventLog,
-    ILogger<MaintenanceControlService> logger) : BackgroundService
+    ILogger<MaintenanceControlService> logger,
+    DownloadCoordinator? downloads = null) : BackgroundService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private const int MaximumRequestBytes = 4096;
@@ -28,6 +30,10 @@ public sealed class MaintenanceControlService(
     {
         Directory.CreateDirectory(ControlDirectory);
         Directory.CreateDirectory(Path.GetDirectoryName(AcknowledgmentPath)!);
+        if (downloads is not null)
+        {
+            await downloads.WaitForRecoveryAsync(stoppingToken);
+        }
         try
         {
             while (!stoppingToken.IsCancellationRequested)

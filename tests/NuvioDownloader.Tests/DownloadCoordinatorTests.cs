@@ -61,16 +61,268 @@ public sealed class DownloadCoordinatorTests
         }
     }
 
+    [Fact]
+    public async Task MaintenancePause_PersistsJobAndRestartsItAfterProcessRestart()
+    {
+        var root = CreateTestRoot();
+        var movie = new SavedMovie("row", "tt1234567", "Test Movie", "2026", DateTimeOffset.UtcNow, "https://poster.example/p.jpg", "description");
+        try
+        {
+            var storage = new FakeStorage(root);
+            var gate = new MaintenanceGate();
+            var firstHandler = new PauseThenSuccessHandler();
+            var firstCoordinator = CreateCoordinator(storage, new FakeValidator(), firstHandler, 4, gate: gate);
+            await firstCoordinator.StartAsync(CancellationToken.None);
+            await firstCoordinator.WaitForRecoveryAsync();
+            await firstCoordinator.QueueAsync(movie);
+            await firstHandler.FirstRequestStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            gate.BeginDrain();
+            Assert.True(gate.DrainToken.IsCancellationRequested);
+            using var drainTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await gate.WaitForIdleAsync(drainTimeout.Token);
+            Assert.Equal(DownloadStatus.Paused, Assert.Single(firstCoordinator.GetJobs()).Status);
+            using (var queue = System.Text.Json.JsonDocument.Parse(
+                       await File.ReadAllTextAsync(Path.Combine(root, "state", "download-queue.json"))))
+            {
+                var persistedJob = Assert.Single(queue.RootElement.GetProperty("jobs").EnumerateArray().ToArray());
+                Assert.Equal(movie.ContentId, persistedJob.GetProperty("contentId").GetString());
+                Assert.Equal(System.Text.Json.JsonValueKind.Null, persistedJob.GetProperty("stagingFileName").ValueKind);
+            }
+
+            await firstCoordinator.StopAsync(CancellationToken.None);
+
+            var resumedGate = new MaintenanceGate(startClosed: true);
+            var resumedHandler = new PauseThenSuccessHandler(firstRequestPauses: false);
+            var resumedCoordinator = CreateCoordinator(storage, new FakeValidator(), resumedHandler, 4, gate: resumedGate);
+            await resumedCoordinator.StartAsync(CancellationToken.None);
+            await resumedCoordinator.WaitForRecoveryAsync();
+            Assert.True(Assert.Single(resumedCoordinator.GetJobs()).Status is DownloadStatus.Queued or DownloadStatus.Paused);
+            resumedGate.EndDrain();
+            await WaitForTerminalJobAsync(resumedCoordinator);
+
+            Assert.Equal(DownloadStatus.Completed, Assert.Single(resumedCoordinator.GetJobs()).Status);
+            Assert.Equal(2, firstHandler.RequestCount + resumedHandler.RequestCount);
+            Assert.True(storage.Published);
+            Assert.False(File.ReadAllText(Path.Combine(root, "state", "download-queue.json")).Contains("poster.example", StringComparison.Ordinal));
+            using (var queue = System.Text.Json.JsonDocument.Parse(
+                       await File.ReadAllTextAsync(Path.Combine(root, "state", "download-queue.json"))))
+            {
+                Assert.Empty(queue.RootElement.GetProperty("jobs").EnumerateArray());
+            }
+            await resumedCoordinator.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Startup_CorruptPersistedQueueFaultsRecoveryInsteadOfWaitingForever()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var stateRoot = Path.Combine(root, "state");
+            Directory.CreateDirectory(stateRoot);
+            await File.WriteAllTextAsync(Path.Combine(stateRoot, "download-queue.json"), "{broken");
+            var coordinator = CreateCoordinator(
+                new FakeStorage(root), new FakeValidator(),
+                new StubHandler(_ => throw new InvalidOperationException("HTTP request should not be sent")), 4);
+
+            await coordinator.StartAsync(CancellationToken.None);
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => coordinator.WaitForRecoveryAsync());
+            await Assert.ThrowsAsync<InvalidDataException>(() => coordinator.QueueAsync(
+                new SavedMovie("row", "tt1234567", "Test Movie", "2026", DateTimeOffset.UtcNow, null, null)));
+            await coordinator.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Startup_RemovesPersistedCancelledJobWithoutRequeueingIt()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var stateRoot = Path.Combine(root, "state");
+            Directory.CreateDirectory(stateRoot);
+            await File.WriteAllTextAsync(Path.Combine(stateRoot, "download-queue.json"),
+                "{\"schemaVersion\":1,\"jobs\":[{\"id\":\"row\",\"contentId\":\"tt1234567\",\"title\":\"Test Movie\",\"releaseInfo\":\"2026\",\"addedAt\":\"2026-11-14T00:00:00+00:00\",\"stagingFileName\":null,\"bytesReceived\":0,\"cancelled\":true}]}");
+            var coordinator = CreateCoordinator(
+                new FakeStorage(root), new FakeValidator(),
+                new StubHandler(_ => throw new InvalidOperationException("Cancelled work must not be requested")), 4);
+
+            await coordinator.StartAsync(CancellationToken.None);
+            await coordinator.WaitForRecoveryAsync();
+
+            Assert.Empty(coordinator.GetJobs());
+            using var queue = System.Text.Json.JsonDocument.Parse(
+                await File.ReadAllTextAsync(Path.Combine(stateRoot, "download-queue.json")));
+            Assert.Empty(queue.RootElement.GetProperty("jobs").EnumerateArray());
+            await coordinator.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Restart_RestoresMultipleRequestedJobsExactlyOnce()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var storage = new FakeStorage(root);
+            var firstGate = new MaintenanceGate();
+            var firstHandler = new PauseThenSuccessHandler();
+            var first = CreateCoordinator(storage, new FakeValidator(), firstHandler, 4, gate: firstGate);
+            await first.StartAsync(CancellationToken.None);
+            await first.WaitForRecoveryAsync();
+            await first.QueueAsync(new SavedMovie("row1", "tt1111111", "First Movie", "2025", DateTimeOffset.UtcNow, null, null));
+            await firstHandler.FirstRequestStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await first.QueueAsync(new SavedMovie("row2", "tt2222222", "Second Movie", "2026", DateTimeOffset.UtcNow, null, null));
+
+            firstGate.BeginDrain();
+            using var drainTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await firstGate.WaitForIdleAsync(drainTimeout.Token);
+            Assert.Equal(2, PersistedJobCount(Path.Combine(root, "state", "download-queue.json")));
+            await first.StopAsync(CancellationToken.None);
+
+            var resumedGate = new MaintenanceGate(startClosed: true);
+            var resumedHandler = new PauseThenSuccessHandler(firstRequestPauses: false);
+            var resumed = CreateCoordinator(storage, new FakeValidator(), resumedHandler, 4, gate: resumedGate);
+            await resumed.StartAsync(CancellationToken.None);
+            await resumed.WaitForRecoveryAsync();
+            Assert.Equal(2, resumed.GetJobs().Count);
+            resumedGate.EndDrain();
+
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            while (resumed.GetJobs().Count != 2
+                   || resumed.GetJobs().Any(job => job.Status is DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
+                   || PersistedJobCount(Path.Combine(root, "state", "download-queue.json")) != 0)
+            {
+                if (DateTimeOffset.UtcNow >= deadline)
+                {
+                    throw new TimeoutException("The restored downloads did not both reach a terminal state.");
+                }
+                await Task.Delay(10);
+            }
+
+            Assert.All(resumed.GetJobs(), job => Assert.Equal(DownloadStatus.Completed, job.Status));
+            Assert.Equal(3, firstHandler.RequestCount + resumedHandler.RequestCount);
+            Assert.Equal(0, PersistedJobCount(Path.Combine(root, "state", "download-queue.json")));
+            await resumed.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CancelAsync_ActiveDownloadPersistsCancellationUntilWorkerCleanup()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var storage = new FakeStorage(root);
+            var handler = new PauseThenSuccessHandler();
+            var coordinator = CreateCoordinator(storage, new FakeValidator(), handler, 4);
+            await coordinator.StartAsync(CancellationToken.None);
+            await coordinator.WaitForRecoveryAsync();
+            await coordinator.QueueAsync(new SavedMovie("row", "tt1234567", "Test Movie", "2026", DateTimeOffset.UtcNow, null, null));
+            await handler.FirstRequestStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await coordinator.CancelAsync("tt1234567");
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            var queuePath = Path.Combine(root, "state", "download-queue.json");
+            while (Assert.Single(coordinator.GetJobs()).Status != DownloadStatus.Cancelled
+                   || PersistedJobCount(queuePath) != 0)
+            {
+                if (DateTimeOffset.UtcNow >= deadline)
+                {
+                    throw new TimeoutException("The cancelled download did not reach a terminal state.");
+                }
+                await Task.Delay(10);
+            }
+
+            Assert.True(handler.FirstRequestCancelled.Task.IsCompleted);
+            Assert.False(storage.Published);
+            using var queue = System.Text.Json.JsonDocument.Parse(
+                await File.ReadAllTextAsync(queuePath));
+            Assert.Empty(queue.RootElement.GetProperty("jobs").EnumerateArray());
+            await coordinator.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task StagingCleanupSymlinkFailure_BlocksMaintenanceWithoutDeletingTarget()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        var root = CreateTestRoot();
+        try
+        {
+            var outside = Path.Combine(root, "outside.media");
+            var symlink = Path.Combine(root, "tt1234567.partial");
+            await File.WriteAllTextAsync(outside, "preserve");
+            File.CreateSymbolicLink(symlink, outside);
+            var storage = new FakeStorage(root) { StagingPathOverride = symlink };
+            var gate = new MaintenanceGate();
+            var coordinator = CreateCoordinator(storage, new FakeValidator(),
+                new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent([1, 2, 3, 4])
+                }), 4, gate: gate);
+            await coordinator.StartAsync(CancellationToken.None);
+            await coordinator.WaitForRecoveryAsync();
+            await coordinator.QueueAsync(new SavedMovie("row", "tt1234567", "Test Movie", "2026", DateTimeOffset.UtcNow, null, null));
+            await WaitForTerminalJobAsync(coordinator);
+
+            Assert.Equal(DownloadStatus.Failed, Assert.Single(coordinator.GetJobs()).Status);
+            gate.BeginDrain();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => gate.WaitForIdleAsync(timeout.Token));
+            Assert.Equal(1, gate.ActiveOperations);
+            Assert.True(File.Exists(symlink));
+            Assert.Equal("preserve", await File.ReadAllTextAsync(outside));
+            await coordinator.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static async Task RunJobAsync(DownloadCoordinator coordinator)
     {
         await coordinator.StartAsync(CancellationToken.None);
         try
         {
             await coordinator.QueueAsync(new SavedMovie("row", "tt1234567", "Test Movie", "2026", DateTimeOffset.UtcNow, null, null));
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
             while (coordinator.GetJobs().Single().Status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
             {
-                await Task.Delay(10, timeout.Token);
+                if (DateTimeOffset.UtcNow >= deadline)
+                {
+                    var job = coordinator.GetJobs().Single();
+                    throw new TimeoutException($"Download did not finish: {job.Status}; {job.Error ?? "no error"}; worker={coordinator.ExecuteTask?.Status}; worker-error={coordinator.ExecuteTask?.Exception?.GetBaseException().GetType().Name}: {coordinator.ExecuteTask?.Exception?.GetBaseException().Message}");
+                }
+                await Task.Delay(10);
             }
         }
         finally
@@ -84,7 +336,8 @@ public sealed class DownloadCoordinatorTests
         FakeValidator validator,
         HttpMessageHandler handler,
         long sizeBytes,
-        long maximumBytes = 1024) =>
+        long maximumBytes = 1024,
+        MaintenanceGate? gate = null) =>
         new(
             new FakeResolver(sizeBytes),
             storage,
@@ -92,11 +345,33 @@ public sealed class DownloadCoordinatorTests
             new FakeHttpClientFactory(new HttpClient(handler)),
             Options.Create(new MediaOptions
             {
+                StateRoot = Path.Combine(((FakeStorage)storage).Root, "state"),
+                StagingRoot = ((FakeStorage)storage).Root,
                 MinimumFreeSpaceBytes = 0,
                 MaximumDownloadBytes = maximumBytes
             }),
             new FakeEventLog(),
-            new MaintenanceGate());
+            gate ?? new MaintenanceGate());
+
+    private static async Task WaitForTerminalJobAsync(DownloadCoordinator coordinator)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (coordinator.GetJobs().Single().Status is DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
+        {
+            if (DateTimeOffset.UtcNow >= deadline)
+            {
+                var job = coordinator.GetJobs().Single();
+                throw new TimeoutException($"Download did not finish: {job.Status}; {job.Error ?? "no error"}.");
+            }
+            await Task.Delay(10);
+        }
+    }
+
+    private static int PersistedJobCount(string queuePath)
+    {
+        using var queue = System.Text.Json.JsonDocument.Parse(File.ReadAllText(queuePath));
+        return queue.RootElement.GetProperty("jobs").GetArrayLength();
+    }
 
     private static string CreateTestRoot()
     {
@@ -126,7 +401,10 @@ public sealed class DownloadCoordinatorTests
 
     private sealed class FakeStorage(string root) : IManagedMovieStorage
     {
+        public string Root => root;
+        public string? StagingPathOverride { get; init; }
         public bool Published { get; private set; }
+        public long PublishedSize { get; private set; }
 
         public Task<StorageSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new StorageSnapshot(root, 1_000_000, 900_000, 0, 0, 1_000_000, 900_000, true));
@@ -134,12 +412,13 @@ public sealed class DownloadCoordinatorTests
         public Task<IReadOnlyList<ManagedMovieFile>> GetManagedMoviesAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<ManagedMovieFile>>([]);
 
-        public string CreateStagingPath(string contentId) => Path.Combine(root, $"{contentId}.partial");
+        public string CreateStagingPath(string contentId) => StagingPathOverride ?? Path.Combine(root, $"{contentId}.partial");
 
         public Task<ManagedMovieFile> PublishAsync(SavedMovie movie, DownloadCandidate candidate, string stagingPath, long sizeBytes, CancellationToken cancellationToken = default)
         {
             Published = true;
-            throw new NotSupportedException();
+            PublishedSize = sizeBytes;
+            return Task.FromResult(new ManagedMovieFile(movie.ContentId, movie.Title, candidate.FileName ?? "movie.mkv", stagingPath, sizeBytes, DateTimeOffset.UtcNow, DateTime.UtcNow));
         }
 
         public Task DeleteManagedMovieAsync(string contentId, CancellationToken cancellationToken = default) => Task.CompletedTask;
@@ -163,4 +442,38 @@ public sealed class DownloadCoordinatorTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(responseFactory(request));
     }
+
+    private sealed class PauseThenSuccessHandler(bool firstRequestPauses = true) : HttpMessageHandler
+    {
+        private int _requestCount;
+        public TaskCompletionSource FirstRequestStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource FirstRequestCancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public CancellationToken LastCancellationToken { get; private set; }
+        public int RequestCount => _requestCount;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            LastCancellationToken = cancellationToken;
+            var requestNumber = Interlocked.Increment(ref _requestCount);
+            if (firstRequestPauses && requestNumber == 1)
+            {
+                FirstRequestStarted.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    FirstRequestCancelled.TrySetResult();
+                    throw;
+                }
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([1, 2, 3, 4])
+            };
+        }
+    }
+
 }

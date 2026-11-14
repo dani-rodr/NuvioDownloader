@@ -17,8 +17,9 @@
 - [x] Add manual AIOStreams search and accept only cached HTTPS URL candidates from a named non-local source.
 - [x] Add a single background download worker with progress, cancellation, bounded queue, size limits, staging/destination free-space reserves, and safe HTTPS redirect handling.
 - [x] Validate a video stream with `ffprobe` before publishing; reject obvious non-media content types.
+- [x] Treat AIOStreams source-size metadata as an estimate; use actual HTTP Content-Length when available and reject truncated/oversized transfer bodies.
 - [x] Persist the managed-file registry and constrain delete-local to registered paths under `MEDIA_ROOT`, refusing symlink paths and changed file metadata.
-- [ ] Persist download job state so status/recovery survives a process restart.
+- [ ] Validate and release durable user-requested download recovery; after update/rollback, re-resolve the cached source and restart from byte zero (no byte-range continuation).
 - [ ] Add focused tests for Nuvio response parsing/pagination, download size limits/cancellation, and redirect safety.
 - [x] Add a local run guide and smoke-test the Blazor page against the configured Nuvio account.
 - [x] Complete a manual movie download in the local test environment and verify the managed copy.
@@ -31,16 +32,16 @@
 - [x] Add env-only administrator login credentials and reject login over untrusted HTTP.
 - [x] Require administrator authentication for Movies, Settings, Logs, and interactive endpoints; add logout, expiry revalidation, and local return-path checks.
 - [x] Add exact-IP, one-hop forwarded-header trust for the Cloudflared HTTPS origin; ignore spoofed headers from untrusted peers.
-- [x] Add versioned persistent update preferences with automatic updates defaulting off and fail-closed handling of corrupt settings.
+- [ ] Release B: default automatic updates on only when settings are absent; preserve explicit opt-out and fail closed to off for corrupt, incomplete, or unsupported settings in app and helper.
 - [ ] Set `TRUSTED_PROXY_IPS=192.168.0.134` in the deployment `.env` and verify the HTTPS administrator-login route (Cloudflare Access is optional defense in depth).
 - [x] Add the HTTPS-only write-only integration credential editor and protected, allowlisted credential-to-env helper path; admin credentials remain excluded.
-- [x] Add scheduled/manual image update checks, configurable frequency, opt-in idle-only application, and rollback in the uninstalled LXC helper.
+- [x] Add scheduled/manual image update checks, configurable frequency, idle-only application, and digest-pinned rollback in the LXC helper.
 - [x] Add in-process maintenance admission gate covering queued/in-flight downloads, source previews, and managed-file deletion.
 - [x] Add app-side atomic maintenance request/acknowledgment protocol and bounded expiry handling.
 - [x] Add the LXC root-helper control loop, env credential updates, bounded recovery, and fake-runner update/rollback tests.
 - [x] Add explicit source preview and estimated download-size column.
-- [x] Add maintenance/drain protocol and least-privilege scheduled LXC updater; keep automatic updates off by default.
-- [ ] Complete a security review, validate helper behavior in the target LXC, and do one coordinated rollout after trusted HTTPS/admin bootstrap is available.
+- [x] Deploy Release A source-size correction (`8d31aff`) to LXC 106 at immutable digest `sha256:020876879188878629ed16b589ca5c8a02189d8058e9498225e8f1c43b232d7f`; verify readiness, all four control mounts, UID 1000 access, anonymous redirect, HTTPS login, fresh idle/release acknowledgment, and restore the updater timer.
+- [ ] Release B remains local: finish focused and full validation, security review, publish a separate image, then coordinate a second rollout after fresh maintenance-window confirmation.
 
 ## Proxmox Docker LXC deployment
 
@@ -54,7 +55,7 @@
 - [x] Write and verify matching SSD storage markers after confirming the Proxmox SSD mount.
 - [x] Deploy the full-SHA GHCR image to LXC 106 with LAN-only HTTP access; verify readiness and the rendered Nuvio movie list.
 - [ ] Verify an end-to-end managed-file publish and Jellyfin playback on the mounted SSD.
-- [ ] Complete and exercise the safe idle/drain protocol before enabling automatic container replacement.
+- [x] Exercise the safe idle/drain protocol with a fresh synthetic maintenance request before enabling automatic container replacement.
 - [ ] Consider an atomic same-filesystem staging-to-movies rename to reduce peak space for large remuxes.
 
 ## Jellyfin, Home Assistant, and share setup

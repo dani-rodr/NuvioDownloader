@@ -155,7 +155,7 @@
                         {
                             <button class="btn btn-outline-danger btn-sm" @onclick="() => DeleteAsync(item.Movie)">@(item.ManagedFile.IsPresent ? "Delete local" : "Remove record")</button>
                         }
-                        else if (job?.Status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
+                        else if (job?.Status is DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
                         {
                             <button class="btn btn-outline-secondary btn-sm" @onclick="() => CancelAsync(item.Movie.ContentId)">Cancel</button>
                         }
@@ -352,6 +352,7 @@
     private static string StatusText(DownloadJobSnapshot? job) => job?.Status switch
     {
         DownloadStatus.Queued => "Queued",
+        DownloadStatus.Paused => "Paused for maintenance",
         DownloadStatus.Searching => "Finding source",
         DownloadStatus.Downloading => "Downloading",
         DownloadStatus.Validating => "Validating file",
@@ -363,7 +364,7 @@
 
     private static string StatusClass(DownloadJobSnapshot? job) => job?.Status switch
     {
-        DownloadStatus.Downloading or DownloadStatus.Searching or DownloadStatus.Queued or DownloadStatus.Validating => "status-active",
+        DownloadStatus.Downloading or DownloadStatus.Searching or DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Validating => "status-active",
         DownloadStatus.NoSources => "status-muted",
         DownloadStatus.Failed => "status-error",
         _ => "status-muted"
@@ -395,8 +396,8 @@
         HttpRequestException requestException when requestException.StatusCode is not null =>
             $"A service returned HTTP {(int)requestException.StatusCode.Value}.",
         HttpRequestException => "A configured service could not be reached.",
-        InvalidOperationException => exception.Message,
-        IOException => exception.Message,
+        InvalidOperationException => "The requested operation could not be started safely.",
+        IOException => "A local storage operation failed. Check storage availability and retry.",
         _ => "The operation failed. Check local configuration and application logs."
     };
 

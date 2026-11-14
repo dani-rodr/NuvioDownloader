@@ -39,4 +39,21 @@ public sealed class MaintenanceGateTests
         Assert.True(gate.IsDraining);
         Assert.Equal(1, gate.ActiveOperations);
     }
+
+    [Fact]
+    public void EndDrain_DoesNotDisposeDrainTokenWhileOperationLeaseIsActive()
+    {
+        var gate = new MaintenanceGate();
+        using var lease = gate.EnterOperation("download");
+        var token = gate.DrainToken;
+
+        gate.BeginDrain();
+        gate.EndDrain();
+
+        var callbackInvoked = false;
+        using var registration = token.Register(() => callbackInvoked = true);
+
+        Assert.True(callbackInvoked);
+        Assert.Equal(1, gate.ActiveOperations);
+    }
 }

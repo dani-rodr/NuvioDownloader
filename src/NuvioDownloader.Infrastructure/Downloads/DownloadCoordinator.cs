@@ -30,15 +30,19 @@ public sealed class DownloadCoordinator(
     });
     private readonly ConcurrentDictionary<string, DownloadJobSnapshot> _jobs = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _cancellations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentQueue<QueuedDownload> _pausedDownloads = new();
+    private readonly PersistedDownloadQueue _pendingQueue = new(mediaOptions.Value.StateRoot);
+    private readonly TaskCompletionSource _recoveryReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task QueueAsync(SavedMovie movie, CancellationToken cancellationToken = default) =>
         EnqueueAsync(movie, cancellationToken);
 
     private async Task EnqueueAsync(SavedMovie movie, CancellationToken cancellationToken)
     {
-        var operation = maintenanceGate.EnterOperation("download");
+        await _recoveryReady.Task.WaitAsync(cancellationToken);
+        using var operation = maintenanceGate.EnterOperation("download queue admission");
         CancellationTokenSource? cancellation = null;
-        var enqueued = false;
+        var persisted = false;
         try
         {
             if (_jobs.TryGetValue(movie.ContentId, out var existing)
@@ -53,47 +57,50 @@ public sealed class DownloadCoordinator(
                 throw new InvalidOperationException("A download for this movie is already in progress.");
             }
 
+            await _pendingQueue.AddAsync(movie, cancellationToken);
+            persisted = true;
             SetJob(movie, DownloadStatus.Queued, 0, null, null);
-            await _queue.Writer.WriteAsync(new QueuedDownload(movie, cancellation, operation), cancellationToken);
-            enqueued = true;
+            await _queue.Writer.WriteAsync(new QueuedDownload(movie, cancellation), cancellationToken);
         }
         catch
         {
+            if (persisted)
+            {
+                await _pendingQueue.RemoveAsync(movie.ContentId, CancellationToken.None);
+            }
             if (cancellation is not null)
             {
                 _cancellations.TryRemove(new KeyValuePair<string, CancellationTokenSource>(movie.ContentId, cancellation));
             }
             cancellation?.Dispose();
-            operation.Dispose();
             throw;
         }
 
-        if (enqueued)
+        try
         {
-            try
-            {
-                await eventLog.WriteAsync("Information", "download.queued", "Download queued.", movie.ContentId, movie.Title);
-            }
-            catch
-            {
-                // Event logging must not change queue admission or release the job's maintenance lease.
-            }
+            await eventLog.WriteAsync("Information", "download.queued", "Download queued.", movie.ContentId, movie.Title);
+        }
+        catch
+        {
+            // Event logging must not change queue admission.
         }
     }
 
     public async Task CancelAsync(string contentId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        using var operation = maintenanceGate.EnterOperation("download cancellation");
         if (_cancellations.TryGetValue(contentId, out var cancellation))
         {
             try
             {
                 cancellation.Cancel();
+                await _pendingQueue.MarkCancelledAsync(contentId, CancellationToken.None);
                 if (_jobs.TryGetValue(contentId, out var cancelledJob))
                 {
                     await eventLog.WriteAsync("Information", "download.cancel_requested", "Download cancellation requested.", contentId, cancelledJob.Title, cancellationToken: cancellationToken);
                 }
-                if (_jobs.TryGetValue(contentId, out var job) && job.Status == DownloadStatus.Queued)
+                if (_jobs.TryGetValue(contentId, out var job) && job.Status is DownloadStatus.Queued or DownloadStatus.Paused)
                 {
                     _jobs[contentId] = job with
                     {
@@ -117,33 +124,199 @@ public sealed class DownloadCoordinator(
     {
         try
         {
-            await foreach (var queued in _queue.Reader.ReadAllAsync(stoppingToken))
+            await RestorePendingDownloadsAsync(stoppingToken);
+            _recoveryReady.TrySetResult();
+
+            while (!stoppingToken.IsCancellationRequested)
             {
-                await ProcessAsync(queued, stoppingToken);
+                if (maintenanceGate.IsDraining)
+                {
+                    while (_queue.Reader.TryRead(out var pending))
+                    {
+                        PauseQueuedDownload(pending);
+                    }
+                    await maintenanceGate.WaitForAdmissionAsync(stoppingToken);
+                    continue;
+                }
+
+                QueuedDownload queued;
+                if (!_pausedDownloads.TryDequeue(out queued!))
+                {
+                    if (!await _queue.Reader.WaitToReadAsync(stoppingToken))
+                    {
+                        break;
+                    }
+                    if (!_queue.Reader.TryRead(out queued!))
+                    {
+                        continue;
+                    }
+                }
+
+                if (queued.Cancellation.IsCancellationRequested)
+                {
+                    IDisposable cancellationCleanup;
+                    try
+                    {
+                        cancellationCleanup = maintenanceGate.EnterOperation("cancelled download cleanup");
+                    }
+                    catch (MaintenanceInProgressException)
+                    {
+                        PauseQueuedDownload(queued);
+                        continue;
+                    }
+
+                    using (cancellationCleanup)
+                    {
+                        await FinishCancelledAsync(queued);
+                    }
+                    continue;
+                }
+
+                IDisposable operation;
+                try
+                {
+                    operation = maintenanceGate.EnterOperation("download");
+                }
+                catch (MaintenanceInProgressException)
+                {
+                    PauseQueuedDownload(queued);
+                    continue;
+                }
+
+                if (await ProcessAsync(queued, operation, stoppingToken))
+                {
+                    _pausedDownloads.Enqueue(queued);
+                }
             }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            _recoveryReady.TrySetCanceled(stoppingToken);
+            throw;
+        }
+        catch
+        {
+            var failure = new InvalidDataException("Pending download recovery could not be completed safely.");
+            _recoveryReady.TrySetException(failure);
+            throw failure;
         }
         finally
         {
             while (_queue.Reader.TryRead(out var queued))
             {
-                SetJob(queued.Movie, DownloadStatus.Cancelled, 0, null, "Download cancelled because the application is stopping.");
                 _cancellations.TryRemove(queued.Movie.ContentId, out _);
                 queued.Cancellation.Dispose();
-                queued.Operation.Dispose();
+            }
+            while (_pausedDownloads.TryDequeue(out var queued))
+            {
+                _cancellations.TryRemove(queued.Movie.ContentId, out _);
+                queued.Cancellation.Dispose();
             }
         }
     }
 
-    private async Task ProcessAsync(QueuedDownload queued, CancellationToken stoppingToken)
+    public Task WaitForRecoveryAsync(CancellationToken cancellationToken = default) =>
+        _recoveryReady.Task.WaitAsync(cancellationToken);
+
+    private async Task RestorePendingDownloadsAsync(CancellationToken cancellationToken)
+    {
+        var pending = await _pendingQueue.ReadAsync(cancellationToken);
+        if (pending.Count == 0)
+        {
+            return;
+        }
+
+        var managedIds = (await storage.GetManagedMoviesAsync(cancellationToken))
+            .Select(file => file.ContentId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in pending)
+        {
+            await CleanupCheckpointAsync(item, cancellationToken);
+            if (item.Cancelled || managedIds.Contains(item.Movie.ContentId))
+            {
+                await _pendingQueue.RemoveAsync(item.Movie.ContentId, cancellationToken);
+                continue;
+            }
+
+            var cancellation = new CancellationTokenSource();
+            if (!_cancellations.TryAdd(item.Movie.ContentId, cancellation))
+            {
+                cancellation.Dispose();
+                throw new InvalidDataException("The persisted download queue contains duplicate work.");
+            }
+            SetJob(item.Movie, DownloadStatus.Queued, 0, null,
+                item.BytesReceived > 0 ? "Restarting the requested download from byte zero after interruption." : null);
+            await _queue.Writer.WriteAsync(new QueuedDownload(item.Movie, cancellation), cancellationToken);
+        }
+    }
+
+    private async Task CleanupCheckpointAsync(PersistedDownloadQueue.PendingDownload item, CancellationToken cancellationToken)
+    {
+        if (item.StagingFileName is not null)
+        {
+            // Validate the configured media/staging identities before deleting any persisted path.
+            await storage.GetSnapshotAsync(cancellationToken);
+            var stagingRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(mediaOptions.Value.StagingRoot));
+            var path = Path.Combine(stagingRoot, item.StagingFileName);
+            var fullPath = Path.GetFullPath(path);
+            if (!string.Equals(Path.GetDirectoryName(fullPath), stagingRoot,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                throw new InvalidDataException("A persisted download checkpoint is outside staging storage.");
+            }
+
+            try
+            {
+                var attributes = File.GetAttributes(fullPath);
+                if ((attributes & FileAttributes.ReparsePoint) != 0 || (attributes & FileAttributes.Directory) != 0)
+                {
+                    throw new InvalidDataException("A persisted staging checkpoint is not a regular file.");
+                }
+                File.Delete(fullPath);
+            }
+            catch (FileNotFoundException)
+            {
+                // The process may have exited after removing the partial but before clearing the checkpoint.
+            }
+        }
+
+        await _pendingQueue.ClearCheckpointAsync(item.Movie.ContentId, cancellationToken);
+    }
+
+    private void PauseQueuedDownload(QueuedDownload queued)
+    {
+        SetJob(queued.Movie, DownloadStatus.Paused, 0, null, "Paused for application maintenance.");
+        _pausedDownloads.Enqueue(queued);
+    }
+
+    private async Task FinishCancelledAsync(QueuedDownload queued)
+    {
+        SetJob(queued.Movie, DownloadStatus.Cancelled, 0, null, "Download cancelled.");
+        await _pendingQueue.RemoveAsync(queued.Movie.ContentId, CancellationToken.None);
+        _cancellations.TryRemove(queued.Movie.ContentId, out _);
+        queued.Cancellation.Dispose();
+    }
+
+    private async Task<bool> ProcessAsync(QueuedDownload queued, IDisposable operation, CancellationToken stoppingToken)
     {
         var movie = queued.Movie;
-        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, queued.Cancellation.Token);
+        var drainToken = maintenanceGate.DrainToken;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, queued.Cancellation.Token, drainToken);
         var token = cancellation.Token;
         string? stagingPath = null;
+        var pausedForMaintenance = false;
+        var cleanupSucceeded = true;
 
         try
         {
             token.ThrowIfCancellationRequested();
+            var previousCheckpoint = (await _pendingQueue.ReadAsync(token))
+                .FirstOrDefault(item => string.Equals(item.Movie.ContentId, movie.ContentId, StringComparison.OrdinalIgnoreCase));
+            if (previousCheckpoint is not null)
+            {
+                await CleanupCheckpointAsync(previousCheckpoint, token);
+            }
+
             SetJob(movie, DownloadStatus.Searching, 0, null, null);
             await eventLog.WriteAsync("Information", "source.search_started", "Searching for eligible cached sources.", movie.ContentId, movie.Title);
             var search = await sourceResolver.SearchAsync(movie, token);
@@ -160,7 +333,7 @@ public sealed class DownloadCoordinator(
                 {
                     SetJob(movie, DownloadStatus.NoSources, 0, null, "AIOStreams returned no cached download sources.");
                 }
-                return;
+                return false;
             }
 
             var candidate = search.Candidates[0];
@@ -168,7 +341,7 @@ public sealed class DownloadCoordinator(
                 && (candidate.SizeBytes.Value <= 0 || candidate.SizeBytes.Value > mediaOptions.Value.MaximumDownloadBytes))
             {
                 SetJob(movie, DownloadStatus.Failed, 0, candidate.SizeBytes, "The source has invalid or unsupported size metadata.");
-                return;
+                return false;
             }
 
             var snapshot = await storage.GetSnapshotAsync(token);
@@ -176,16 +349,24 @@ public sealed class DownloadCoordinator(
             if (estimatedBytes > 0 && snapshot.StagingAvailableBytes - estimatedBytes < mediaOptions.Value.MinimumFreeSpaceBytes)
             {
                 SetJob(movie, DownloadStatus.Failed, 0, estimatedBytes, "Insufficient staging space while preserving the configured reserve.");
-                return;
+                return false;
             }
 
             stagingPath = storage.CreateStagingPath(movie.ContentId);
-            await DownloadCandidateAsync(movie, candidate, stagingPath, token);
+            await _pendingQueue.RecordCheckpointAsync(movie.ContentId, Path.GetFileName(stagingPath), 0, token);
+            await DownloadCandidateAsync(movie, candidate, stagingPath, async received =>
+                await _pendingQueue.RecordCheckpointAsync(movie.ContentId, Path.GetFileName(stagingPath), received, token), token);
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        catch (OperationCanceledException) when (queued.Cancellation.IsCancellationRequested)
         {
             SetJob(movie, DownloadStatus.Cancelled, 0, null, "Download cancelled.");
             await eventLog.WriteAsync("Information", "download.cancelled", "Download cancelled.", movie.ContentId, movie.Title);
+        }
+        catch (OperationCanceledException) when (drainToken.IsCancellationRequested || stoppingToken.IsCancellationRequested)
+        {
+            pausedForMaintenance = true;
+            var current = _jobs.TryGetValue(movie.ContentId, out var job) ? job : null;
+            SetJob(movie, DownloadStatus.Paused, current?.BytesReceived ?? 0, current?.TotalBytes, "Paused safely; the requested download will restart from byte zero after maintenance.");
         }
         catch (Exception exception)
         {
@@ -194,27 +375,54 @@ public sealed class DownloadCoordinator(
         }
         finally
         {
-            if (stagingPath is not null && File.Exists(stagingPath))
+            if (stagingPath is not null)
             {
                 try
                 {
+                    var attributes = File.GetAttributes(stagingPath);
+                    if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                    {
+                        throw new IOException("The staging cleanup target is not a regular file.");
+                    }
                     File.Delete(stagingPath);
+                }
+                catch (FileNotFoundException)
+                {
+                    // The process may have exited after publication or after removing the partial.
                 }
                 catch (Exception cleanupException) when (cleanupException is IOException or UnauthorizedAccessException)
                 {
+                    cleanupSucceeded = false;
                     await eventLog.WriteAsync("Warning", "download.staging_cleanup_failed", "Temporary download cleanup failed.", movie.ContentId, movie.Title);
                 }
             }
-            _cancellations.TryRemove(movie.ContentId, out _);
-            queued.Cancellation.Dispose();
-            queued.Operation.Dispose();
+
+            if (cleanupSucceeded)
+            {
+                await _pendingQueue.ClearCheckpointAsync(movie.ContentId, CancellationToken.None);
+            }
+            if (!pausedForMaintenance && cleanupSucceeded)
+            {
+                await _pendingQueue.RemoveAsync(movie.ContentId, CancellationToken.None);
+                _cancellations.TryRemove(movie.ContentId, out _);
+                queued.Cancellation.Dispose();
+            }
+
+            cancellation.Dispose();
+            if (cleanupSucceeded)
+            {
+                operation.Dispose();
+            }
         }
+
+        return pausedForMaintenance;
     }
 
     private async Task DownloadCandidateAsync(
         SavedMovie movie,
         DownloadCandidate candidate,
         string stagingPath,
+        Func<long, Task> checkpointProgressAsync,
         CancellationToken cancellationToken)
     {
         var client = httpClientFactory.CreateClient(HttpClientName);
@@ -280,6 +488,7 @@ public sealed class DownloadCoordinator(
                         throw new IOException("Download stopped to preserve the configured free-space reserve.");
                     }
                     SetJob(movie, DownloadStatus.Downloading, received, totalBytes, null);
+                    await checkpointProgressAsync(received);
                     nextProgress = received + ProgressUpdateIntervalBytes;
                 }
             }
@@ -362,7 +571,7 @@ public sealed class DownloadCoordinator(
             or System.Net.HttpStatusCode.TemporaryRedirect
             or System.Net.HttpStatusCode.PermanentRedirect;
 
-    private sealed record QueuedDownload(SavedMovie Movie, CancellationTokenSource Cancellation, IDisposable Operation);
+    private sealed record QueuedDownload(SavedMovie Movie, CancellationTokenSource Cancellation);
 
     private void SetJob(SavedMovie movie, DownloadStatus status, long received, long? total, string? error)
     {
@@ -381,8 +590,7 @@ public sealed class DownloadCoordinator(
         HttpRequestException requestException when requestException.StatusCode is not null =>
             $"A request failed with HTTP {(int)requestException.StatusCode.Value}.",
         HttpRequestException => "A source or service could not be reached.",
-        IOException => exception.Message,
-        InvalidOperationException => exception.Message,
+        IOException or InvalidOperationException => "A local storage or source validation operation failed. Refresh and retry.",
         _ => "The download failed unexpectedly. Check application logs for a redacted diagnostic."
     };
 }

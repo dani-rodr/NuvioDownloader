@@ -50,7 +50,7 @@ class HelperFailure(Exception):
 
 @dataclass(frozen=True)
 class RuntimeSettings:
-    auto_update: bool = False
+    auto_update: bool = True
     frequency_minutes: int = 15
     valid: bool = True
 
@@ -864,13 +864,17 @@ class UpdateHelper:
         except FileNotFoundError:
             return RuntimeSettings()
         except OSError:
-            return RuntimeSettings(valid=False)
+            return RuntimeSettings(auto_update=False, valid=False)
         try:
             raw = self._read_untrusted_file(self.settings_path, 8192, expected_uid=self.app_uid, expected_mode=0o600)
             if raw is None:
                 raise ValueError
             data = json.loads(raw.decode("utf-8"))
-            if data.get("schemaVersion") != 1:
+            if not isinstance(data, dict) or not {
+                "schemaVersion", "automaticUpdatesEnabled", "updateFrequency"
+            }.issubset(data):
+                raise ValueError
+            if type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1:
                 raise ValueError
             auto_update = data.get("automaticUpdatesEnabled")
             frequency = data.get("updateFrequency")
@@ -880,7 +884,7 @@ class UpdateHelper:
         except FileNotFoundError:
             return RuntimeSettings()
         except (OSError, ValueError, json.JSONDecodeError):
-            return RuntimeSettings(valid=False)
+            return RuntimeSettings(auto_update=False, valid=False)
 
     def _read_helper_state(self) -> dict[str, object]:
         try:

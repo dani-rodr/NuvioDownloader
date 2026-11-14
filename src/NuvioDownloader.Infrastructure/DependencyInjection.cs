@@ -81,7 +81,7 @@ public static class DependencyInjection
         services.AddSingleton<IMovieSourcePreviewService, MovieSourcePreviewService>();
         services.AddSingleton<IManagedMovieStorage, ManagedMediaStorage>();
         services.AddSingleton<IVideoFileValidator, FfprobeVideoFileValidator>();
-        services.AddSingleton<IMaintenanceGate, MaintenanceGate>();
+        services.AddSingleton<IMaintenanceGate>(_ => new MaintenanceGate(startClosed: true));
         services.AddSingleton<IApplicationEventLog>(provider => new JsonlApplicationEventLog(
             configuration["APP_STATE_DIR"] ?? "./data/state",
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<JsonlApplicationEventLog>>()));

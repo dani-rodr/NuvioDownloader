@@ -9,6 +9,7 @@ public sealed class JsonFileApplicationSettingsStore(
     IOptions<MediaOptions> mediaOptions,
     ILogger<JsonFileApplicationSettingsStore> logger) : IApplicationSettingsStore
 {
+    private const int MaximumSettingsBytes = 8192;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly SemaphoreSlim _gate = new(1, 1);
     private string SettingsPath => Path.Combine(Path.GetFullPath(mediaOptions.Value.StateRoot), "app-settings.json");
@@ -18,13 +19,58 @@ public sealed class JsonFileApplicationSettingsStore(
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (!File.Exists(SettingsPath))
+            var settingsDirectory = Path.GetDirectoryName(SettingsPath)!;
+            if (new DirectoryInfo(settingsDirectory).LinkTarget is not null)
+            {
+                return CorruptSettings();
+            }
+            FileAttributes directoryAttributes;
+            try
+            {
+                directoryAttributes = File.GetAttributes(settingsDirectory);
+            }
+            catch (DirectoryNotFoundException)
             {
                 return new ApplicationSettingsReadResult(new ApplicationSettings(), IsCorrupt: false);
             }
+            if ((directoryAttributes & FileAttributes.Directory) == 0
+                || (directoryAttributes & FileAttributes.ReparsePoint) != 0)
+            {
+                return CorruptSettings();
+            }
+
+            if (new FileInfo(SettingsPath).LinkTarget is not null)
+            {
+                return CorruptSettings();
+            }
+
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(SettingsPath);
+            }
+            catch (FileNotFoundException)
+            {
+                return new ApplicationSettingsReadResult(new ApplicationSettings(), IsCorrupt: false);
+            }
+            if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0
+                || new FileInfo(SettingsPath).Length is <= 0 or > MaximumSettingsBytes)
+            {
+                return CorruptSettings();
+            }
 
             await using var stream = File.OpenRead(SettingsPath);
-            var settings = await JsonSerializer.DeserializeAsync<ApplicationSettings>(stream, JsonOptions, cancellationToken);
+            if (stream.Length is <= 0 or > MaximumSettingsBytes)
+            {
+                return CorruptSettings();
+            }
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            if (!HasRequiredProperties(document.RootElement))
+            {
+                return CorruptSettings();
+            }
+
+            var settings = document.RootElement.Deserialize<ApplicationSettings>(JsonOptions);
             if (settings is null || settings.SchemaVersion != 1 || !Enum.IsDefined(settings.UpdateFrequency))
             {
                 return CorruptSettings();
@@ -83,7 +129,20 @@ public sealed class JsonFileApplicationSettingsStore(
     }
 
     private ApplicationSettingsReadResult CorruptSettings() =>
-        new(new ApplicationSettings(), IsCorrupt: true);
+        new(new ApplicationSettings(AutomaticUpdatesEnabled: false), IsCorrupt: true);
+
+    private static bool HasRequiredProperties(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var names = root.EnumerateObject().Select(property => property.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return names.Contains("schemaVersion")
+            && names.Contains("automaticUpdatesEnabled")
+            && names.Contains("updateFrequency");
+    }
 
     private static void SetMode(string path)
     {
