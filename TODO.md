@@ -31,8 +31,10 @@
 - [x] Add env-only administrator login credentials and reject login over untrusted HTTP.
 - [x] Add exact-IP, one-hop forwarded-header trust for the Cloudflared HTTPS origin; ignore spoofed headers from untrusted peers.
 - [x] Add versioned persistent update preferences with automatic updates defaulting off and fail-closed handling of corrupt settings.
-- [ ] Configure the actual Home Assistant connector source IP and verify the Cloudflare Access-protected route; add the write-only integration credential editor and protected credential-to-env update path.
+- [ ] Set `TRUSTED_PROXY_IPS=192.168.0.134` in the deployment `.env` and verify the Cloudflare Access-protected route; add the write-only integration credential editor and protected credential-to-env update path.
 - [ ] Add scheduled/manual image update checks, configurable frequency, opt-in idle-only application, and rollback.
+- [x] Add in-process maintenance admission gate covering queued/in-flight downloads, source previews, and managed-file deletion.
+- [ ] Add root-helper control-file drain/acknowledgment protocol and end-to-end update/credential application.
 - [x] Add explicit source preview and estimated download-size column.
 - [ ] Add maintenance/drain protocol and least-privilege scheduled LXC updater; keep automatic updates off by default.
 - [ ] Complete tests and one coordinated rollout after trusted HTTPS/admin bootstrap is available.
@@ -49,7 +51,7 @@
 - [x] Write and verify matching SSD storage markers after confirming the Proxmox SSD mount.
 - [x] Deploy the full-SHA GHCR image to LXC 106 with LAN-only HTTP access; verify readiness and the rendered Nuvio movie list.
 - [ ] Verify an end-to-end managed-file publish and Jellyfin playback on the mounted SSD.
-- [ ] Implement a safe idle/drain mechanism before enabling automatic container replacement.
+- [ ] Complete and exercise the safe idle/drain protocol before enabling automatic container replacement.
 - [ ] Consider an atomic same-filesystem staging-to-movies rename to reduce peak space for large remuxes.
 
 ## Jellyfin, Home Assistant, and share setup

@@ -4,6 +4,7 @@ using NuvioDownloader.Core.Downloads;
 using NuvioDownloader.Core.Movies;
 using NuvioDownloader.Infrastructure.Configuration;
 using NuvioDownloader.Infrastructure.Sources;
+using NuvioDownloader.Infrastructure.Maintenance;
 
 namespace NuvioDownloader.Tests;
 
@@ -39,7 +40,7 @@ public sealed class MovieSourcePreviewServiceTests
     }
 
     private static MovieSourcePreviewService CreateService(IMovieSourceResolver resolver) =>
-        new(resolver, Options.Create(new MediaOptions { MaximumDownloadBytes = 100_000 }));
+        new(resolver, Options.Create(new MediaOptions { MaximumDownloadBytes = 100_000 }), new MaintenanceGate());
 
     private static SavedMovie CreateMovie() =>
         new("row", "tt1234567", "Test Movie", "2026", DateTimeOffset.UtcNow, null, null);

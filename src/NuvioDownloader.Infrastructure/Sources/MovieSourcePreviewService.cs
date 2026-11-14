@@ -8,7 +8,8 @@ namespace NuvioDownloader.Infrastructure.Sources;
 
 public sealed class MovieSourcePreviewService(
     IMovieSourceResolver resolver,
-    IOptions<MediaOptions> mediaOptions) : IMovieSourcePreviewService
+    IOptions<MediaOptions> mediaOptions,
+    IMaintenanceGate maintenanceGate) : IMovieSourcePreviewService
 {
     private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(5);
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
@@ -56,6 +57,7 @@ public sealed class MovieSourcePreviewService(
 
     private async Task<MovieSourcePreview> SearchAsync(SavedMovie movie)
     {
+        using var operation = maintenanceGate.EnterOperation("source preview");
         await _searchSlots.WaitAsync();
         try
         {

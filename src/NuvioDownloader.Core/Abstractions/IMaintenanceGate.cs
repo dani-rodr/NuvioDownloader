@@ -1,0 +1,14 @@
+namespace NuvioDownloader.Core.Abstractions;
+
+public interface IMaintenanceGate
+{
+    bool IsDraining { get; }
+    int ActiveOperations { get; }
+    IDisposable EnterOperation(string operationName);
+    void BeginDrain();
+    Task WaitForIdleAsync(CancellationToken cancellationToken = default);
+    void EndDrain();
+}
+
+public sealed class MaintenanceInProgressException() : InvalidOperationException(
+    "Application maintenance is in progress. Try again when it is complete.");

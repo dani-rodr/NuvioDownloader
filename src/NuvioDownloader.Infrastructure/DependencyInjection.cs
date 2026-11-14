@@ -6,6 +6,7 @@ using NuvioDownloader.Core.Settings;
 using NuvioDownloader.Infrastructure.Configuration;
 using NuvioDownloader.Infrastructure.Downloads;
 using NuvioDownloader.Infrastructure.Logging;
+using NuvioDownloader.Infrastructure.Maintenance;
 using NuvioDownloader.Infrastructure.Nuvio;
 using NuvioDownloader.Infrastructure.Storage;
 using NuvioDownloader.Infrastructure.Sources;
@@ -70,6 +71,7 @@ public static class DependencyInjection
         services.AddSingleton<IMovieSourcePreviewService, MovieSourcePreviewService>();
         services.AddSingleton<IManagedMovieStorage, ManagedMediaStorage>();
         services.AddSingleton<IVideoFileValidator, FfprobeVideoFileValidator>();
+        services.AddSingleton<IMaintenanceGate, MaintenanceGate>();
         services.AddSingleton<IApplicationEventLog>(provider => new JsonlApplicationEventLog(
             configuration["APP_STATE_DIR"] ?? "./data/state",
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<JsonlApplicationEventLog>>()));

@@ -7,6 +7,7 @@ using NuvioDownloader.Core.Logging;
 using NuvioDownloader.Core.Storage;
 using NuvioDownloader.Infrastructure.Configuration;
 using NuvioDownloader.Infrastructure.Downloads;
+using NuvioDownloader.Infrastructure.Maintenance;
 
 namespace NuvioDownloader.Tests;
 
@@ -94,7 +95,8 @@ public sealed class DownloadCoordinatorTests
                 MinimumFreeSpaceBytes = 0,
                 MaximumDownloadBytes = maximumBytes
             }),
-            new FakeEventLog());
+            new FakeEventLog(),
+            new MaintenanceGate());
 
     private static string CreateTestRoot()
     {

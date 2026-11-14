@@ -17,7 +17,8 @@ public sealed class DownloadCoordinator(
     IVideoFileValidator videoFileValidator,
     IHttpClientFactory httpClientFactory,
     IOptions<MediaOptions> mediaOptions,
-    IApplicationEventLog eventLog) : BackgroundService, IDownloadCoordinator
+    IApplicationEventLog eventLog,
+    IMaintenanceGate maintenanceGate) : BackgroundService, IDownloadCoordinator
 {
     public const string HttpClientName = "download";
     private const long ProgressUpdateIntervalBytes = 2 * 1024 * 1024;
@@ -35,30 +36,48 @@ public sealed class DownloadCoordinator(
 
     private async Task EnqueueAsync(SavedMovie movie, CancellationToken cancellationToken)
     {
-        if (_jobs.TryGetValue(movie.ContentId, out var existing)
-            && existing.Status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
-        {
-            throw new InvalidOperationException("A download for this movie is already in progress.");
-        }
-
-        var cancellation = new CancellationTokenSource();
-        if (!_cancellations.TryAdd(movie.ContentId, cancellation))
-        {
-            cancellation.Dispose();
-            throw new InvalidOperationException("A download for this movie is already in progress.");
-        }
-
-        SetJob(movie, DownloadStatus.Queued, 0, null, null);
+        var operation = maintenanceGate.EnterOperation("download");
+        CancellationTokenSource? cancellation = null;
+        var enqueued = false;
         try
         {
-            await _queue.Writer.WriteAsync(new QueuedDownload(movie, cancellation), cancellationToken);
-            await eventLog.WriteAsync("Information", "download.queued", "Download queued.", movie.ContentId, movie.Title);
+            if (_jobs.TryGetValue(movie.ContentId, out var existing)
+                && existing.Status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
+            {
+                throw new InvalidOperationException("A download for this movie is already in progress.");
+            }
+
+            cancellation = new CancellationTokenSource();
+            if (!_cancellations.TryAdd(movie.ContentId, cancellation))
+            {
+                throw new InvalidOperationException("A download for this movie is already in progress.");
+            }
+
+            SetJob(movie, DownloadStatus.Queued, 0, null, null);
+            await _queue.Writer.WriteAsync(new QueuedDownload(movie, cancellation, operation), cancellationToken);
+            enqueued = true;
         }
         catch
         {
-            _cancellations.TryRemove(movie.ContentId, out _);
-            cancellation.Dispose();
+            if (cancellation is not null)
+            {
+                _cancellations.TryRemove(new KeyValuePair<string, CancellationTokenSource>(movie.ContentId, cancellation));
+            }
+            cancellation?.Dispose();
+            operation.Dispose();
             throw;
+        }
+
+        if (enqueued)
+        {
+            try
+            {
+                await eventLog.WriteAsync("Information", "download.queued", "Download queued.", movie.ContentId, movie.Title);
+            }
+            catch
+            {
+                // Event logging must not change queue admission or release the job's maintenance lease.
+            }
         }
     }
 
@@ -110,6 +129,7 @@ public sealed class DownloadCoordinator(
                 SetJob(queued.Movie, DownloadStatus.Cancelled, 0, null, "Download cancelled because the application is stopping.");
                 _cancellations.TryRemove(queued.Movie.ContentId, out _);
                 queued.Cancellation.Dispose();
+                queued.Operation.Dispose();
             }
         }
     }
@@ -187,6 +207,7 @@ public sealed class DownloadCoordinator(
             }
             _cancellations.TryRemove(movie.ContentId, out _);
             queued.Cancellation.Dispose();
+            queued.Operation.Dispose();
         }
     }
 
@@ -345,7 +366,7 @@ public sealed class DownloadCoordinator(
             or System.Net.HttpStatusCode.TemporaryRedirect
             or System.Net.HttpStatusCode.PermanentRedirect;
 
-    private sealed record QueuedDownload(SavedMovie Movie, CancellationTokenSource Cancellation);
+    private sealed record QueuedDownload(SavedMovie Movie, CancellationTokenSource Cancellation, IDisposable Operation);
 
     private void SetJob(SavedMovie movie, DownloadStatus status, long received, long? total, string? error)
     {

@@ -9,7 +9,7 @@ using NuvioDownloader.Infrastructure.Configuration;
 
 namespace NuvioDownloader.Infrastructure.Storage;
 
-public sealed class ManagedMediaStorage(IOptions<MediaOptions> options) : IManagedMovieStorage
+public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMaintenanceGate maintenanceGate) : IManagedMovieStorage
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -172,6 +172,7 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options) : IManag
 
     public async Task DeleteManagedMovieAsync(string contentId, CancellationToken cancellationToken = default)
     {
+        using var operation = maintenanceGate.EnterOperation("managed movie deletion");
         await _gate.WaitAsync(cancellationToken);
         try
         {

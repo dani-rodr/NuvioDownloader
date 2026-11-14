@@ -4,6 +4,7 @@ using NuvioDownloader.Core.Movies;
 using NuvioDownloader.Core.Storage;
 using NuvioDownloader.Infrastructure.Configuration;
 using NuvioDownloader.Infrastructure.Storage;
+using NuvioDownloader.Infrastructure.Maintenance;
 
 namespace NuvioDownloader.Tests;
 
@@ -143,7 +144,7 @@ public sealed class ManagedMediaStorageTests
         MinimumFreeSpaceBytes = 0,
         RequireStorageMarkers = requireStorageMarkers,
         StorageId = storageId
-    }));
+    }), new MaintenanceGate());
 
     private static string CreateTestRoot()
     {
