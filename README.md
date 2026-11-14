@@ -51,6 +51,84 @@ Movies, staging files, and the managed-file registry are persisted under `./data
 
 To see container logs, run `docker compose logs -f`. Stop the app with `docker compose down`; your data remains under `./data`.
 
+## Proxmox Docker LXC deployment
+
+The `compose.lxc.yaml` file is for the unprivileged Docker LXC only. It uses an image published to the private GHCR package and assumes the Proxmox host already bind-mounts the SSD media directory at `/media` inside the LXC:
+
+```text
+Proxmox: /mnt/pve/ssd-kingston/media/movies      → LXC: /media/movies
+Proxmox: /mnt/pve/ssd-kingston/media/.nuvio-staging → LXC: /media/.nuvio-staging
+LXC:     /opt/nuvio-downloader/state             → app: /app/data/state
+```
+
+The container receives only the `movies` and `.nuvio-staging` folders, not the sibling `tv` directory. The media identity guard is enabled in this Compose file and fails closed if either expected marker is missing or has a different ID. Keep the registry and data-protection keys in local LXC state.
+
+### Prepare the Proxmox SSD markers
+
+Run once on the Proxmox host **only after confirming the SSD is mounted**. This writes two small marker files on the SSD and prints the ID to copy into the LXC `.env`:
+
+```sh
+mountpoint -q /mnt/pve/ssd-kingston || { echo "Kingston SSD is not mounted"; exit 1; }
+test -d /mnt/pve/ssd-kingston/media/movies || exit 1
+test -d /mnt/pve/ssd-kingston/media/.nuvio-staging || exit 1
+MEDIA_STORAGE_ID="$(openssl rand -hex 16)"
+printf '%s\n' "$MEDIA_STORAGE_ID" | tee \
+  /mnt/pve/ssd-kingston/media/movies/.nuvio-storage-id \
+  /mnt/pve/ssd-kingston/media/.nuvio-staging/.nuvio-storage-id
+printf 'Set MEDIA_STORAGE_ID=%s in the LXC .env\n' "$MEDIA_STORAGE_ID"
+```
+
+Do not generate a new marker ID on every restart. If the SSD is absent at LXC startup, the mounted paths should not contain these markers; app operations and `/health/ready` then fail closed instead of creating local fallback directories.
+
+### Publish and deploy an image
+
+The GitHub Actions workflow `.github/workflows/publish-container.yml` runs the test suite on pull requests. On pushes to `master` or version tags, it publishes tested images to `ghcr.io/dani-rodr/nuviodownloader`, including a `sha-<full-commit>` tag and `latest`. Use the full-SHA tag for deployment; treat it as a stable reference for that source revision, not as a registry-enforced immutable tag. The package should remain private. GitHub Actions receives no Nuvio or AIOStreams credentials.
+
+For the first deployment, copy `compose.lxc.yaml` and `.env.example` to `/opt/nuvio-downloader` in the LXC (for example, with `scp` from the development machine). Create local state owned by UID/GID 1000:
+
+```sh
+install -d -o 1000 -g 1000 -m 0750 /opt/nuvio-downloader/state
+cd /opt/nuvio-downloader
+cp .env.example .env
+chmod 600 .env
+```
+
+Edit `.env` and set the integration credentials, `IMAGE_TAG` to the full SHA tag from the successful Actions run, and `MEDIA_STORAGE_ID` to the exact ID printed on Proxmox. Keep `BIND_ADDRESS=0.0.0.0` only if the LXC firewall restricts port 5082 to your trusted LAN; the app currently has no login and must not be exposed to the internet.
+
+Create a GitHub classic personal access token with **read:packages** permission. Enter it at the prompt (do not put it in shell history or `.env`) and authenticate the LXC’s Docker client:
+
+```sh
+read -rsp 'GHCR read:packages token: ' GHCR_TOKEN; printf '\n'
+printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username dani-rodr --password-stdin
+unset GHCR_TOKEN
+```
+
+Then validate the Compose settings and start the service:
+
+```sh
+cd /opt/nuvio-downloader
+docker compose --file compose.lxc.yaml config --quiet
+docker compose --file compose.lxc.yaml pull
+docker compose --file compose.lxc.yaml up -d
+docker compose --file compose.lxc.yaml ps
+```
+
+Open `http://<LXC-IP>:5082`. Check `docker compose --file compose.lxc.yaml logs -f` and `curl -fsS http://127.0.0.1:5082/health/ready` from the LXC. Readiness is HTTP 200 only when the app can read both expected SSD markers; otherwise it returns 503 without exposing path details.
+
+### Manual update and rollback
+
+The initial workflow intentionally does **not** replace running containers automatically. Wait until no job is queued, searching, downloading, or validating, then edit `.env` to set `IMAGE_TAG` to the new full-SHA tag and run:
+
+```sh
+docker compose --file compose.lxc.yaml pull
+docker compose --file compose.lxc.yaml up -d
+docker compose --file compose.lxc.yaml ps
+```
+
+If the new image fails, restore the previous `IMAGE_TAG` and repeat those commands. Keep the previous image tag and local state; do not prune images until the update is verified. Job state is in memory, so replacing the container during a download interrupts that job.
+
+Do not start deployments until the current SSD mount, markers, and ACLs have been verified from inside LXC 106. No Proxmox mount or firewall settings are changed by this repository.
+
 ### VS Code tasks and Ctrl+B
 
 The default VS Code build task **Docker: Build and run Nuvio Downloader** creates the local data directories, then runs `docker compose up --build -d`. Run it with **Ctrl+Shift+B**, or use the command palette and choose **Tasks: Run Build Task**. The **Docker: Stop Nuvio Downloader** task runs `docker compose down`.

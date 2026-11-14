@@ -22,7 +22,11 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options) : IManag
     public async Task<StorageSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
     {
         EnsureMediaRootAvailable();
-        Directory.CreateDirectory(StagingRoot);
+        EnsureStorageAvailable();
+        if (!options.Value.RequireStorageMarkers)
+        {
+            Directory.CreateDirectory(StagingRoot);
+        }
         var files = await GetManagedMoviesAsync(cancellationToken);
         var mediaDrive = new DriveInfo(MediaRoot);
         var stagingDrive = new DriveInfo(StagingRoot);
@@ -39,6 +43,7 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options) : IManag
 
     public async Task<IReadOnlyList<ManagedMovieFile>> GetManagedMoviesAsync(CancellationToken cancellationToken = default)
     {
+        EnsureStorageAvailable();
         await _gate.WaitAsync(cancellationToken);
         try
         {
@@ -53,7 +58,11 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options) : IManag
 
     public string CreateStagingPath(string contentId)
     {
-        Directory.CreateDirectory(StagingRoot);
+        EnsureStorageAvailable();
+        if (!options.Value.RequireStorageMarkers)
+        {
+            Directory.CreateDirectory(StagingRoot);
+        }
         return Path.Combine(StagingRoot, $"{Sanitize(contentId)}-{Guid.NewGuid():N}.partial");
     }
 
@@ -68,6 +77,7 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options) : IManag
         try
         {
             EnsureMediaRootAvailable();
+            EnsureStorageAvailable();
             var fullStagingPath = Path.GetFullPath(stagingPath);
             var stagingPrefix = StagingRoot.EndsWith(Path.DirectorySeparatorChar) ? StagingRoot : StagingRoot + Path.DirectorySeparatorChar;
             if (!fullStagingPath.StartsWith(stagingPrefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
@@ -165,6 +175,8 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options) : IManag
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            EnsureMediaRootAvailable();
+            EnsureStorageAvailable();
             var registry = await ReadRegistryAsync(cancellationToken);
             var record = registry.FirstOrDefault(item => string.Equals(item.ContentId, contentId, StringComparison.OrdinalIgnoreCase));
             if (record is null)
@@ -257,6 +269,7 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options) : IManag
 
     private void EnsureMediaRootAvailable()
     {
+        EnsureStorageAvailable();
         if (Path.GetFullPath(MediaRoot) == Path.GetPathRoot(MediaRoot))
         {
             throw new InvalidOperationException("MEDIA_ROOT must be a dedicated movie directory, not a filesystem root.");
@@ -267,12 +280,56 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options) : IManag
             return;
         }
 
-        if (Path.IsPathRooted(options.Value.MediaRoot))
+        if (options.Value.RequireStorageMarkers || Path.IsPathRooted(options.Value.MediaRoot))
         {
             throw new DirectoryNotFoundException("The configured absolute MEDIA_ROOT does not exist. Refusing to create a fallback directory.");
         }
 
         Directory.CreateDirectory(MediaRoot);
+    }
+
+    private void EnsureStorageAvailable()
+    {
+        if (!options.Value.RequireStorageMarkers)
+        {
+            return;
+        }
+
+        var storageId = options.Value.StorageId;
+        if (string.IsNullOrWhiteSpace(storageId)
+            || !HasExpectedMarker(MediaRoot, storageId)
+            || !HasExpectedMarker(StagingRoot, storageId))
+        {
+            throw new StorageUnavailableException("Configured media storage is unavailable or does not match the expected storage.");
+        }
+    }
+
+    private static bool HasExpectedMarker(string root, string expectedStorageId)
+    {
+        try
+        {
+            if (!Directory.Exists(root)
+                || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+
+            var markerPath = Path.Combine(root, ".nuvio-storage-id");
+            if (!File.Exists(markerPath) || (File.GetAttributes(markerPath) & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+
+            return string.Equals(File.ReadAllText(markerPath).Trim(), expectedStorageId, StringComparison.Ordinal);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static string? SafeExtension(string? sourceFileName)

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Options;
 using NuvioDownloader.Core.Downloads;
 using NuvioDownloader.Core.Movies;
+using NuvioDownloader.Core.Storage;
 using NuvioDownloader.Infrastructure.Configuration;
 using NuvioDownloader.Infrastructure.Storage;
 
@@ -85,12 +86,63 @@ public sealed class ManagedMediaStorageTests
         }
     }
 
-    private static ManagedMediaStorage CreateStorage(string root) => new(Options.Create(new MediaOptions
+    [Fact]
+    public async Task GetSnapshotAsync_RequiresMatchingMarkersForProductionStorage()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var mediaRoot = Path.Combine(root, "media");
+            var stagingRoot = Path.Combine(root, "staging");
+            Directory.CreateDirectory(mediaRoot);
+            Directory.CreateDirectory(stagingRoot);
+            var storage = CreateStorage(root, requireStorageMarkers: true, storageId: "kingston-test");
+
+            await Assert.ThrowsAsync<StorageUnavailableException>(() => storage.GetSnapshotAsync());
+
+            await File.WriteAllTextAsync(Path.Combine(mediaRoot, ".nuvio-storage-id"), "kingston-test");
+            await File.WriteAllTextAsync(Path.Combine(stagingRoot, ".nuvio-storage-id"), "wrong-storage");
+            await Assert.ThrowsAsync<StorageUnavailableException>(() => storage.GetSnapshotAsync());
+
+            await File.WriteAllTextAsync(Path.Combine(stagingRoot, ".nuvio-storage-id"), "kingston-test");
+            var snapshot = await storage.GetSnapshotAsync();
+            Assert.Equal(mediaRoot, snapshot.MediaRoot);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CreateStagingPath_DoesNotCreateFallbackWhenMarkersAreRequired()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var mediaRoot = Path.Combine(root, "media");
+            var stagingRoot = Path.Combine(root, "staging");
+            var storage = CreateStorage(root, requireStorageMarkers: true, storageId: "expected-id");
+
+            Assert.Throws<StorageUnavailableException>(() => storage.CreateStagingPath("tt-test"));
+
+            Assert.False(Directory.Exists(mediaRoot));
+            Assert.False(Directory.Exists(stagingRoot));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static ManagedMediaStorage CreateStorage(string root, bool requireStorageMarkers = false, string storageId = "") => new(Options.Create(new MediaOptions
     {
         MediaRoot = Path.Combine(root, "media"),
         StagingRoot = Path.Combine(root, "staging"),
         StateRoot = Path.Combine(root, "state"),
-        MinimumFreeSpaceBytes = 0
+        MinimumFreeSpaceBytes = 0,
+        RequireStorageMarkers = requireStorageMarkers,
+        StorageId = storageId
     }));
 
     private static string CreateTestRoot()

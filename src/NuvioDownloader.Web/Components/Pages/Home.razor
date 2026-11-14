@@ -27,8 +27,8 @@
     @if (_error is not null)
     {
         <div class="alert alert-danger" role="alert">
-            <strong>Could not load the movie library.</strong> @_error
-            <div class="small mt-1">Check the Nuvio settings in your local .env file, then try refreshing.</div>
+            <strong>@(_storageUnavailable ? "Media storage unavailable." : "Could not load the movie library.")</strong> @_error
+            <div class="small mt-1">@(_storageUnavailable ? "Check the SSD mount and configured storage markers. Downloads and deletion are disabled until storage is available." : "Check the Nuvio settings in your local .env file, then try refreshing.")</div>
         </div>
     }
 
@@ -157,6 +157,7 @@
     private IReadOnlyList<DownloadJobSnapshot> _jobs = [];
     private bool _loading;
     private string? _error;
+    private bool _storageUnavailable;
     private DateTimeOffset? _lastRefresh;
     private readonly CancellationTokenSource _lifetime = new();
 
@@ -170,6 +171,7 @@
     {
         _loading = true;
         _error = null;
+        _storageUnavailable = false;
         try
         {
             _movies = await Library.GetMoviesAsync(_lifetime.Token);
@@ -179,6 +181,7 @@
         catch (Exception exception)
         {
             _error = SafeMessage(exception);
+            _storageUnavailable = exception is StorageUnavailableException;
         }
         finally
         {
@@ -197,6 +200,7 @@
         catch (Exception exception)
         {
             _error = SafeMessage(exception);
+            _storageUnavailable = exception is StorageUnavailableException;
         }
     }
 
@@ -230,6 +234,7 @@
         catch (Exception exception)
         {
             _error = SafeMessage(exception);
+            _storageUnavailable = exception is StorageUnavailableException;
         }
     }
 
@@ -268,6 +273,12 @@
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+        }
+        catch (StorageUnavailableException exception)
+        {
+            _error = SafeMessage(exception);
+            _storageUnavailable = true;
+            await InvokeAsync(StateHasChanged);
         }
         catch
         {
@@ -320,6 +331,7 @@
 
     private static string SafeMessage(Exception exception) => exception switch
     {
+        StorageUnavailableException => "The configured media directories do not have the expected storage markers.",
         HttpRequestException requestException when requestException.StatusCode is not null =>
             $"A service returned HTTP {(int)requestException.StatusCode.Value}.",
         HttpRequestException => "A configured service could not be reached.",

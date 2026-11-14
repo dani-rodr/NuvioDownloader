@@ -21,14 +21,27 @@
 - [ ] Persist download job state so status/recovery survives a process restart.
 - [ ] Add focused tests for Nuvio response parsing/pagination, download size limits/cancellation, and redirect safety.
 - [x] Add a local run guide and smoke-test the Blazor page against the configured Nuvio account.
-- [ ] Verify a manual download on a deliberately small/known test file before downloading a full movie.
+- [x] Complete a manual movie download in the local test environment and verify the managed copy.
+
+## Proxmox Docker LXC deployment
+
+- [x] Add production Compose configuration using full-commit GHCR image tags, non-root UID/GID 1000, separate SSD movies/staging bind mounts, and local registry/Data Protection state.
+- [x] Add required per-directory storage identity markers; fail closed when markers are absent or mismatched.
+- [x] Add liveness/readiness endpoints and surface unavailable SSD storage in the UI.
+- [x] Add GitHub Actions tests and publish tested images to GHCR on `master` and version-tag pushes.
+- [x] Document LXC, SSD marker, private registry authentication, manual update, and rollback procedures.
+- [ ] Reserve LXC 106's DHCP address and restrict port 5082 to the trusted LAN.
+- [ ] Write and verify the SSD storage marker files on Proxmox; do not run before confirming the SSD mount.
+- [ ] Deploy an immutable GHCR tag to LXC 106 and verify readiness, file ownership, and playback.
+- [ ] Implement a safe idle/drain mechanism before enabling automatic container replacement.
+- [ ] Consider an atomic same-filesystem staging-to-movies rename to reduce peak space for large remuxes.
 
 ## Jellyfin, Home Assistant, and share setup
 
 - [ ] Trigger Jellyfin library refresh after successful publication/deletion; make it retry independently from download state.
 - [ ] Add Home Assistant webhook notification on completion and actionable failures; keep an interface for future HA actions.
-- [ ] Help set up an SMB or NFS mount and configure `MEDIA_ROOT` to the mounted `movies` directory; do not store Proxmox root credentials in the app.
-- [ ] Verify filesystem permissions, free-space reporting, and atomic publish behavior on the actual mounted share.
+- [x] Plan direct Proxmox host-to-LXC bind mounts for this single-node deployment; SMB/NFS is unnecessary.
+- [ ] Verify filesystem permissions, free-space reporting, and atomic publish behavior on the actual mounted SSD.
 
 ## Future automatic synchronization
 

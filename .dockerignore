@@ -5,6 +5,7 @@
 .gitignore
 .vscode
 data
+**/data
 **/bin
 **/obj
 tests

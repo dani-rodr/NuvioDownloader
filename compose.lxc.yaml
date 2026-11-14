@@ -1,0 +1,54 @@
+services:
+  nuvio-downloader:
+    image: ghcr.io/dani-rodr/nuviodownloader:${IMAGE_TAG:?Set IMAGE_TAG to an immutable GHCR image tag}
+    container_name: nuvio-downloader
+    restart: unless-stopped
+    user: "1000:1000"
+    env_file:
+      - .env
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      MEDIA_ROOT: /app/data/media/movies
+      DOWNLOAD_STAGING_ROOT: /app/data/staging
+      APP_STATE_DIR: /app/data/state
+      HOME: /tmp
+      FFPROBE_PATH: ffprobe
+      REQUIRE_MEDIA_STORAGE_MARKERS: "true"
+      MEDIA_STORAGE_ID: ${MEDIA_STORAGE_ID:?Set MEDIA_STORAGE_ID to the SSD marker ID}
+    ports:
+      - "${BIND_ADDRESS:-0.0.0.0}:${HOST_PORT:-5082}:8080"
+    volumes:
+      - type: bind
+        source: /media/movies
+        target: /app/data/media/movies
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /media/.nuvio-staging
+        target: /app/data/staging
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./state
+        target: /app/data/state
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/health/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

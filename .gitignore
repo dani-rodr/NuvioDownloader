@@ -17,6 +17,7 @@ obj/
 *.sqlite3
 downloads/
 /data/
+**/data/
 *.partial
 .vs/
 .vscode/

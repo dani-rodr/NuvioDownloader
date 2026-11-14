@@ -26,7 +26,8 @@ Build a C# Blazor application for manually managing saved **movies only** from t
 - Use typed/named HTTP clients. Never log credentials, tokens, API keys, configured addon URLs, signed stream URLs, or response headers containing secrets.
 - Downloads must be explicitly user-triggered, restricted to known cached AIOStreams candidates, staged, and published only after successful transfer. No partial file should appear as a final media file.
 - All file deletion must be based on the persisted managed-file registry and constrained to `MEDIA_ROOT`; never remove arbitrary existing movies.
-- Keep `MEDIA_ROOT` configurable. Local tests use `./data/media/movies`; configure a mounted SMB/NFS path later without hardcoding Proxmox access credentials.
+- Keep `MEDIA_ROOT` configurable. Local tests use `./data/media/movies`; the current Proxmox target is a direct bind mount from the host SSD into an unprivileged Docker LXC. Do not add SMB/NFS for this single-host layout or change media ownership recursively.
+- Production SSD storage must require matching host-created identity markers for both movies and staging. Missing or mismatched markers must block downloads, publication, and deletion rather than create a fallback directory.
 - Keep job error messages useful but redacted. No URL, header, token, or secret should appear in UI errors or logs.
 - Keep secrets/configuration externalized. Validate required settings at startup and provide actionable errors without echoing secret values.
 - Add focused tests for API parsing, pagination, incomplete sync behavior, source classification, retries, and managed-file deletion safeguards as implementation proceeds.
@@ -34,4 +35,4 @@ Build a C# Blazor application for manually managing saved **movies only** from t
 ## Repository conventions
 
 - Update `TODO.md` as milestones are completed or priorities change.
-- Automatic Nuvio reconciliation, eviction, Jellyfin refresh, Home Assistant calls, and Proxmox share setup remain future work unless explicitly pulled into scope.
+- Automatic Nuvio reconciliation, eviction, Jellyfin refresh, Home Assistant calls, and automatic container replacement remain future work unless explicitly pulled into scope.

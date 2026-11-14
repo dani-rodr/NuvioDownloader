@@ -45,6 +45,8 @@ public static class DependencyInjection
                 throw new InvalidOperationException("MIN_FREE_SPACE_BYTES must not be negative and MAX_DOWNLOAD_BYTES must be positive.");
             }
             options.FfprobePath = configuration["FFPROBE_PATH"] ?? "ffprobe";
+            options.RequireStorageMarkers = ParseOptionalBool(configuration["REQUIRE_MEDIA_STORAGE_MARKERS"], "REQUIRE_MEDIA_STORAGE_MARKERS") ?? false;
+            options.StorageId = configuration["MEDIA_STORAGE_ID"] ?? string.Empty;
         });
 
         services.AddHttpClient(NuvioApiClient.HttpClientName, client =>
@@ -84,4 +86,11 @@ public static class DependencyInjection
             : long.TryParse(value, out var parsed)
                 ? parsed
                 : throw new InvalidOperationException($"{name} must be a whole number.");
+
+    private static bool? ParseOptionalBool(string? value, string name) =>
+        string.IsNullOrWhiteSpace(value)
+            ? null
+            : bool.TryParse(value, out var parsed)
+                ? parsed
+                : throw new InvalidOperationException($"{name} must be true or false.");
 }
