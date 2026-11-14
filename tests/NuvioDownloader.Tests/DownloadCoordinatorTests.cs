@@ -108,6 +108,13 @@ public sealed class DownloadCoordinatorTests
             Assert.Equal(2, firstHandler.RequestCount + resumedHandler.RequestCount);
             Assert.True(storage.Published);
             Assert.False(File.ReadAllText(Path.Combine(root, "state", "download-queue.json")).Contains("poster.example", StringComparison.Ordinal));
+            var cleanupDeadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            while (PersistedJobCount(Path.Combine(root, "state", "download-queue.json")) != 0)
+            {
+                if (DateTimeOffset.UtcNow >= cleanupDeadline)
+                    throw new TimeoutException("The completed download was not removed from the recovery queue.");
+                await Task.Delay(10);
+            }
             using (var queue = System.Text.Json.JsonDocument.Parse(
                        await File.ReadAllTextAsync(Path.Combine(root, "state", "download-queue.json"))))
             {
