@@ -33,6 +33,10 @@ Automatic sync is intentionally not enabled. The same application operations are
 
 The app loads `.env` only when a process environment variable with the same name is not already set. Use a shell or deployment environment variable to override local settings. `ADMIN_USERNAME` and `ADMIN_PASSWORD` are reserved for the protected Settings login; protect `.env` with restrictive permissions. These values must never be shown in the UI or logs, and there is no default administrator account. Do not send credentials until trusted HTTPS or a secure tunnel is configured.
 
+### Cloudflared HTTPS proxy
+
+The app can recognize HTTPS terminated by the Home Assistant Cloudflared add-on only when `TRUSTED_PROXY_IPS` contains the **exact source IP address observed by the app** for that connector. Do not use the whole LAN as a trusted proxy network. Forwarded headers are limited to one hop and ignored from all other peers. Keep a Cloudflare Access allow policy on `nuviodownloader.danirodr.cc`; the tunnel alone is not an access policy. Set the tunnel origin to `http://192.168.0.169:80`. The tunnel's final hop to the app remains HTTP, so the LAN must remain trusted. Direct HTTP admin login continues to return 426. Verify the external route and Access challenge before supplying any credentials.
+
 ## Run with Docker
 
 Docker Compose is the recommended way to try the app. Docker builds the .NET 11 image and installs `ffprobe` in the runtime container. Your local `.env` is passed to the container but is excluded from the Docker build context and image.

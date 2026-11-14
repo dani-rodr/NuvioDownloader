@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.HttpOverrides;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -40,6 +41,18 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     });
 builder.Services.AddAuthorization();
 builder.Services.AddAntiforgery();
+var trustedProxyAddresses = ParseTrustedProxyAddresses(builder.Configuration["TRUSTED_PROXY_IPS"]);
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = 1;
+    options.KnownProxies.Clear();
+    options.KnownIPNetworks.Clear();
+    foreach (var address in trustedProxyAddresses)
+    {
+        options.KnownProxies.Add(address);
+    }
+});
 builder.Services.AddRateLimiter(options =>
 {
     options.AddFixedWindowLimiter("admin-login", limiter =>
@@ -60,6 +73,7 @@ builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(d
 
 var app = builder.Build();
 
+app.UseForwardedHeaders();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -171,4 +185,25 @@ static bool FixedTimeEquals(string candidate, string configured)
     var candidateHash = SHA256.HashData(Encoding.UTF8.GetBytes(candidate));
     var configuredHash = SHA256.HashData(Encoding.UTF8.GetBytes(configured));
     return CryptographicOperations.FixedTimeEquals(candidateHash, configuredHash);
+}
+
+static IReadOnlyList<System.Net.IPAddress> ParseTrustedProxyAddresses(string? configuration)
+{
+    if (string.IsNullOrWhiteSpace(configuration))
+    {
+        return [];
+    }
+
+    var addresses = new List<System.Net.IPAddress>();
+    foreach (var item in configuration.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+    {
+        if (!System.Net.IPAddress.TryParse(item, out var address))
+        {
+            throw new InvalidOperationException("TRUSTED_PROXY_IPS must contain comma-separated IP addresses.");
+        }
+
+        addresses.Add(address);
+    }
+
+    return addresses.Distinct().ToArray();
 }

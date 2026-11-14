@@ -29,7 +29,8 @@
 - [x] Add bounded redacted structured application events and Logs view.
 - [x] Rename the library page to Movies and add Settings/Logs navigation.
 - [x] Add env-only administrator login credentials and reject login over untrusted HTTP.
-- [ ] Add HTTPS deployment, write-only integration credential editor, and protected credential-to-env update path.
+- [x] Add exact-IP, one-hop forwarded-header trust for the Cloudflared HTTPS origin; ignore spoofed headers from untrusted peers.
+- [ ] Configure the actual Home Assistant connector source IP and verify the Cloudflare Access-protected route; add the write-only integration credential editor and protected credential-to-env update path.
 - [ ] Add scheduled/manual image update checks, configurable frequency, opt-in idle-only application, and rollback.
 - [x] Add explicit source preview and estimated download-size column.
 - [ ] Add maintenance/drain protocol and least-privilege scheduled LXC updater; keep automatic updates off by default.
