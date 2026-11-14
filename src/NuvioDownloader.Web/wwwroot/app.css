@@ -41,8 +41,15 @@ h1, h2, h3, p { color: inherit; }
 .storage-metrics strong { font-size: 1rem; }
 .progress { background: #282f38; border-radius: 999px; height: 7px; overflow: hidden; }
 .progress-bar { background: var(--accent-strong); border-radius: inherit; }
-.storage-progress { height: 9px; }
-.storage-progress .progress-bar { background: #6b7786; }
+.storage-fit-summary { display: flex; flex-wrap: wrap; gap: .2rem .65rem; align-items: baseline; margin: .2rem 0 .8rem; }
+.storage-fit-summary strong { color: #e8f5ef; font-size: 1rem; }
+.storage-fit-summary span { color: var(--muted); font-size: .82rem; }
+.storage-progress { background: #26313d; height: 14px; }
+.storage-progress .progress-bar { border-right: 2px solid #111820; border-radius: 0; flex: 0 0 auto; }
+.storage-segment-used, .dot-used { background: #8b9bad !important; }
+.storage-segment-active, .dot-active { background: #f0a534 !important; }
+.storage-segment-fit, .dot-fit { background: #24b47e !important; }
+.projection-dot { border: 1px solid #d0d7df; flex: 0 0 auto; height: 11px; width: 11px; }
 .list-toolbar { margin: 0 0 .9rem; }
 .list-toolbar h2 { display: inline-flex; align-items: center; gap: .55rem; font-size: 1.15rem; margin: 0; }
 .count-pill { background: var(--surface-raised); border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: .75rem; padding: .15rem .55rem; }
@@ -78,9 +85,8 @@ h1, h2, h3, p { color: inherit; }
 .batch-result { background: #18221d; border: 1px solid #30483a; border-radius: 10px; margin: .75rem 0; padding: .8rem 1rem; }
 .batch-result p { margin: 0; }
 .projection-legend { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; margin-top: .75rem; }
-.projection-legend span { align-items: center; color: var(--muted); display: inline-flex; font-size: .78rem; gap: .45rem; }
-.projection-dot { border-radius: 3px; display: inline-block; height: 9px; width: 9px; }
-.dot-used { background: #6b7786; } .dot-queued { background: #d2a64e; } .dot-selected { background: #78aaff; } .dot-free { background: #29323c; }
+.projection-legend span { align-items: center; color: #d5dce4; display: inline-flex; font-size: .8rem; gap: .5rem; }
+.projection-dot { border-radius: 3px; display: inline-block; }
 .btn-primary { background: #4d81ca; border-color: #4d81ca; color: #fff; }
 .btn-primary:hover { background: #6093d8; border-color: #6093d8; }
 .btn-outline-primary { border-color: #577ba9; color: #aacbfa; }

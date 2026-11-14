@@ -44,7 +44,7 @@
 - [x] Deploy Release B at `sha256:467d98f7102306e84e4445f97276dafabc3bae1db6311306cfdc86228607cc43` after fresh maintenance-window confirmation; verify fresh idle/release acknowledgments, readiness, control mounts, helper availability, automatic-updates-on, and restore the enabled timer.
 - [x] Deploy initial source-size scanning from `fe505d3b2139d5cfa76d318137555a41fb49af15`; verify previous-revision migration compatibility, CI, restricted online backup/restore, readiness, schema marker, scan outcomes, fresh idle acknowledgment, and updater-timer restoration.
 - [ ] User: sign in and verify the authenticated Settings page shows the helper available and automatic updates enabled. Do not submit credentials or start a real download as part of this check.
-- [x] Refresh the Movies, Settings, Logs, sign-in, and sign-out UI with a consistent dark-only design; add selectable movies, safe existing-operation bulk actions, and a data-only queued/selected storage projection.
+- [x] Refresh the Movies, Settings, Logs, sign-in, and sign-out UI with a consistent dark-only design; add selectable movies, safe existing-operation bulk actions, and a newest-first saved-movie fit estimate for storage.
 
 ## SQLite library cache and history
 

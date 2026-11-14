@@ -27,56 +27,87 @@ public sealed class StorageProjectionTests
     }
 
     [Fact]
-    public void Calculate_SeparatesDemand_DeduplicatesAndSubtractsReceivedOnSharedFilesystem()
+    public void Calculate_PrioritizesActiveDownloadsThenFitsNewestMoviesAndSkipsOversizedMovies()
     {
+        var now = DateTimeOffset.UtcNow;
         var projection = StorageProjectionCalculator.Calculate(
-            1_000, 400,
-            [new("queued", 300, 100), new("queued", 300, 100), new("unknown-queue", null)],
-            [new("queued", 300), new("selected", 250)],
+            10_000, 6_000,
+            [new("active", 1_200, 200), new("active", 1_200, 200)],
+            [
+                new("newest", now, 2_500),
+                new("next", now.AddMinutes(-1), 2_000),
+                new("older-small", now.AddMinutes(-2), 1_500),
+                new("already-downloaded", now, 1_000, AlreadyOnDisk: true),
+                new("active", now, 500),
+                new("unknown", now.AddMinutes(-3), null)
+            ],
+            safetyReserveBytes: 1_000,
             stagingSharesMediaFilesystem: true);
 
-        Assert.Equal(200, projection.QueuedBytes);
-        Assert.Equal(250, projection.SelectedBytes);
-        Assert.Equal(1, projection.UnknownQueuedCount);
-        Assert.Equal(0, projection.UnknownSelectedCount);
-        Assert.True(projection.OverCapacity);
-        Assert.Equal(600, projection.UsedBytes);
-        Assert.Equal(0, projection.ProjectedFreeBytes);
-        Assert.Equal(100, projection.UsedPercent + projection.QueuedPercent + projection.SelectedPercent + projection.AvailablePercent);
+        Assert.Equal(1_000, projection.ActiveDownloadBytes);
+        Assert.Equal(6_000, projection.KnownMovieBytes);
+        Assert.Equal(4_000, projection.FittingMovieBytes);
+        Assert.Equal(2, projection.FitMovieCount);
+        Assert.Equal(1, projection.UnfitKnownMovieCount);
+        Assert.Equal(1, projection.UnknownEstimateCount);
+        Assert.Equal(0, projection.UnknownActiveDownloadCount);
+        Assert.Equal(4_000, projection.UsedBytes);
+        Assert.InRange(projection.UsedPercent + projection.ActiveDownloadPercent + projection.FittingMoviesPercent, 0, 100);
     }
 
     [Fact]
-    public void Calculate_DoesNotSubtractReceivedOnSeparateStagingFilesystem()
+    public void Calculate_DoesNotSubtractReceivedWhenStagingUsesSeparateFilesystem()
     {
         var projection = StorageProjectionCalculator.Calculate(
             10_000, 5_000,
             [new("queued", 3_000, 2_500)],
-            [],
+            [new("saved", DateTimeOffset.UtcNow, 1_000)],
+            safetyReserveBytes: 500,
             stagingSharesMediaFilesystem: false);
 
-        Assert.Equal(3_000, projection.QueuedBytes);
-        Assert.False(projection.OverCapacity);
-        Assert.Equal(2_000, projection.ProjectedFreeBytes);
+        Assert.Equal(3_000, projection.ActiveDownloadBytes);
+        Assert.Equal(1_000, projection.FittingMovieBytes);
+        Assert.Equal(1, projection.FitMovieCount);
     }
 
     [Fact]
-    public void Calculate_ReportsUnknownAndClampsNegativeAndOversizedValuesSafely()
+    public void Calculate_DoesNotClaimMoviesFitWhileAnActiveDownloadHasUnknownSize()
+    {
+        var projection = StorageProjectionCalculator.Calculate(
+            10_000, 8_000,
+            [new("active-unknown", null, 100)],
+            [new("saved", DateTimeOffset.UtcNow, 1_000)],
+            safetyReserveBytes: 500,
+            stagingSharesMediaFilesystem: true);
+
+        Assert.Equal(1, projection.UnknownActiveDownloadCount);
+        Assert.Equal(0, projection.FitMovieCount);
+        Assert.Equal(0, projection.FittingMovieBytes);
+    }
+
+    [Fact]
+    public void Calculate_ReportsStaleAndUnknownSizesAndClampsOverCapacitySafely()
     {
         var projection = StorageProjectionCalculator.Calculate(
             100, 150,
             [new("negative", -5), new("oversized", long.MaxValue, long.MinValue)],
-            [new("unknown", null)],
+            [
+                new("unknown", DateTimeOffset.UtcNow, null),
+                new("stale", DateTimeOffset.UtcNow.AddDays(-1), 20, EstimateIsStale: true)
+            ],
+            safetyReserveBytes: 10,
             stagingSharesMediaFilesystem: true);
 
-        Assert.Equal(0, projection.ProjectedFreeBytes);
-        Assert.Equal(long.MaxValue, projection.QueuedBytes);
-        Assert.Equal(1, projection.UnknownQueuedCount);
-        Assert.Equal(1, projection.UnknownSelectedCount);
-        Assert.True(projection.OverCapacity);
+        Assert.Equal(0, projection.FittingMovieBytes);
+        Assert.Equal(0, projection.FitMovieCount);
+        Assert.Equal(1, projection.StaleEstimateCount);
+        Assert.Equal(1, projection.UnknownEstimateCount);
+        Assert.Equal(long.MaxValue, projection.ActiveDownloadBytes);
+        Assert.Equal(1, projection.UnknownActiveDownloadCount);
+        Assert.True(projection.ActiveDownloadsExceedAvailableSpace);
         Assert.InRange(projection.UsedPercent, 0, 100);
-        Assert.InRange(projection.QueuedPercent, 0, 100);
-        Assert.InRange(projection.SelectedPercent, 0, 100);
-        Assert.InRange(projection.AvailablePercent, 0, 100);
-        Assert.InRange(projection.UsedPercent + projection.QueuedPercent + projection.SelectedPercent + projection.AvailablePercent, 0, 100);
+        Assert.InRange(projection.ActiveDownloadPercent, 0, 100);
+        Assert.InRange(projection.FittingMoviesPercent, 0, 100);
+        Assert.InRange(projection.UsedPercent + projection.ActiveDownloadPercent + projection.FittingMoviesPercent, 0, 100);
     }
 }

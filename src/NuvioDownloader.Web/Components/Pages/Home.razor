@@ -70,29 +70,64 @@
                 <span class="storage-path" title="Configured media root">@_storage.MediaRoot</span>
             </div>
             <div class="storage-metrics">
-                <div><span class="metric-label">Free</span><strong>@FormatBytes(_storage.AvailableBytes)</strong></div>
+                <div><span class="metric-label">Free now</span><strong>@FormatBytes(_storage.AvailableBytes)</strong></div>
                 <div><span class="metric-label">Managed by app</span><strong>@FormatBytes(_storage.ManagedBytes)</strong></div>
                 <div><span class="metric-label">Managed movies</span><strong>@_storage.ManagedMovieCount</strong></div>
                 <div><span class="metric-label">Capacity</span><strong>@FormatBytes(_storage.TotalBytes)</strong></div>
             </div>
-            <div class="progress storage-progress" role="img" aria-label="Disk projection: @FormatBytes(Projection.UsedBytes) used, @FormatBytes(Projection.QueuedBytes) queued, @FormatBytes(Projection.SelectedBytes) selected, @FormatBytes(Projection.ProjectedFreeBytes) projected free">
-                <div class="progress-bar" style="width: @Projection.UsedPercent%; background:#6b7786"></div>
-                <div class="progress-bar" style="width: @Projection.QueuedPercent%; background:#d2a64e"></div>
-                <div class="progress-bar" style="width: @Projection.SelectedPercent%; background:#78aaff"></div>
-                <div class="progress-bar" style="width: @Projection.AvailablePercent%; background:#29323c"></div>
+            <div class="storage-fit-summary" role="status">
+                @if (Projection.UnknownActiveDownloadCount > 0)
+                {
+                    <strong>Fit cannot be estimated while an active download has unknown size.</strong>
+                }
+                else if (Projection.KnownMovieCount == 0)
+                {
+                    @if (Projection.UnknownEstimateCount > 0)
+                    {
+                        <strong>No remaining saved movies have a usable size estimate yet.</strong>
+                    }
+                    else
+                    {
+                        <strong>No unstarted saved movies need space planning right now.</strong>
+                    }
+                }
+                else if (Projection.FitMovieCount == Projection.KnownMovieCount && Projection.UnfitKnownMovieCount == 0)
+                {
+                    <strong>All @Projection.KnownMovieCount remaining movies with known sizes fit.</strong>
+                }
+                else
+                {
+                    <strong>@Projection.FitMovieCount of @Projection.KnownMovieCount remaining movies with known sizes fit.</strong>
+                }
+                <span>@FormatBytes(Projection.FittingMovieBytes) estimated for movies that fit · @FormatBytes(Projection.KnownMovieBytes) estimated across all remaining movies with known sizes.</span>
             </div>
-            <div class="projection-legend" aria-label="Storage projection legend">
-                <span><i class="projection-dot dot-used"></i>Current use</span>
-                <span><i class="projection-dot dot-queued"></i>Queued demand</span>
-                <span><i class="projection-dot dot-selected"></i>Selected demand</span>
-                <span><i class="projection-dot dot-free"></i>Projected free</span>
+            <div class="progress storage-progress" role="img" aria-label="Storage plan: @FormatBytes(Projection.UsedBytes) currently used, @FormatBytes(Projection.ActiveDownloadBytes) for active downloads, and @FormatBytes(Projection.FittingMovieBytes) for @Projection.FitMovieCount saved movies estimated to fit">
+                <div class="progress-bar storage-segment-used" style="width: @Projection.UsedPercent%" aria-hidden="true"></div>
+                <div class="progress-bar storage-segment-active" style="width: @Projection.ActiveDownloadPercent%" aria-hidden="true"></div>
+                <div class="progress-bar storage-segment-fit" style="width: @Projection.FittingMoviesPercent%" aria-hidden="true"></div>
             </div>
-            <p class="small mt-2 mb-0">Known additional demand: @FormatBytes(SaturatingAdd(Projection.QueuedBytes, Projection.SelectedBytes)) · @_projectionQueuedUnknown queued size(s) unknown · @_projectionSelectedUnknown selected size(s) unknown.</p>
-            @if (Projection.OverCapacity)
+            <div class="projection-legend" aria-label="Storage graph legend">
+                <span><i class="projection-dot dot-used"></i>Already on disk: @FormatBytes(Projection.UsedBytes)</span>
+                <span><i class="projection-dot dot-active"></i>Downloads started: @FormatBytes(Projection.ActiveDownloadBytes)</span>
+                <span><i class="projection-dot dot-fit"></i>Saved movies that fit: @FormatBytes(Projection.FittingMovieBytes)</span>
+            </div>
+            @if (Projection.UnfitKnownMovieCount > 0)
             {
-                <p class="text-warning small mt-2 mb-0">Known queued and selected demand exceeds currently available space. The bar clips demand at capacity; the amounts above remain exact.</p>
+                <p class="small mt-2 mb-0">@Projection.UnfitKnownMovieCount more known-size movie(s) do not fit after active downloads and the safety reserve.</p>
             }
-            <p class="muted small mt-2 mb-0">Download sizes are estimates from sources already checked here. Unknown sizes are not included; this projection does not reserve space.</p>
+            @if (Projection.ActiveDownloadsExceedAvailableSpace)
+            {
+                <p class="text-warning small mt-2 mb-0">Active downloads are estimated to need more space than is currently free; no additional movies are counted as fitting.</p>
+            }
+            @if (Projection.UnknownEstimateCount > 0 || Projection.UnknownActiveDownloadCount > 0 || Projection.StaleEstimateCount > 0)
+            {
+                <p class="muted small mt-2 mb-0">
+                    @if (Projection.UnknownEstimateCount > 0) { <span>@Projection.UnknownEstimateCount saved movie(s) have no usable size estimate. </span> }
+                    @if (Projection.UnknownActiveDownloadCount > 0) { <span>@Projection.UnknownActiveDownloadCount active download(s) have unknown size. </span> }
+                    @if (Projection.StaleEstimateCount > 0) { <span>@Projection.StaleEstimateCount saved movie estimate(s) are older than five minutes and may have changed. </span> }
+                </p>
+            }
+            <p class="muted small mt-2 mb-0">Fit uses the newest saved movies first, skips movies that are too large, and keeps @FormatBytes(Projection.SafetyReserveBytes) free as a safety reserve. It is an estimate only—nothing is queued automatically.@(!_storage.StagingSharesMediaFilesystem ? " A separate staging disk can impose another space limit." : string.Empty)</p>
         </section>
     }
 
@@ -285,6 +320,7 @@
     [Inject] private IDownloadCoordinator Downloads { get; set; } = default!;
     [Inject] private IMovieSourcePreviewService SourcePreviews { get; set; } = default!;
     [Inject] private ISourceSizeEstimateStore SizeEstimates { get; set; } = default!;
+    [Inject] private Microsoft.Extensions.Options.IOptions<NuvioDownloader.Infrastructure.Configuration.MediaOptions> MediaOptions { get; set; } = default!;
     [Inject] private IJSRuntime JavaScript { get; set; } = default!;
 
     private IReadOnlyList<MovieLibraryItem> _movies = [];
@@ -335,10 +371,9 @@
     private bool AllVisibleSelected => VisibleMovies.Count > 0 && VisibleMovies.All(item => _selectedIds.Contains(item.Movie.ContentId));
     private bool SomeVisibleSelected => VisibleMovies.Any(item => _selectedIds.Contains(item.Movie.ContentId)) && !AllVisibleSelected;
     private StorageProjection Projection => _storage is null
-        ? new StorageProjection(0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0)
-        : StorageProjectionCalculator.Calculate(_storage.TotalBytes, _storage.AvailableBytes, QueuedDemand(), SelectedDemand(), _storage.StagingSharesMediaFilesystem);
-    private int _projectionQueuedUnknown => Projection.UnknownQueuedCount;
-    private int _projectionSelectedUnknown => Projection.UnknownSelectedCount;
+        ? StorageProjectionCalculator.Calculate(0, 0, [], [], 0, stagingSharesMediaFilesystem: true)
+        : StorageProjectionCalculator.Calculate(_storage.TotalBytes, _storage.AvailableBytes,
+            ActiveDownloadDemand(), SavedMovieDemand(), MediaOptions.Value.MinimumFreeSpaceBytes, _storage.StagingSharesMediaFilesystem);
     private (int Completed, int Total)? InitialEstimateProgress
     {
         get
@@ -352,20 +387,42 @@
         }
     }
 
-    private IEnumerable<ProjectionDemand> QueuedDemand() => _jobs
+    private IEnumerable<ProjectionDemand> ActiveDownloadDemand() => _jobs
         .Where(job => BulkMovieEligibility.IsActive(job.Status))
         .Select(job => new ProjectionDemand(job.ContentId,
-            job.TotalBytes ?? FreshPreviewSize(job.ContentId), job.BytesReceived));
+            job.TotalBytes ?? ProjectionEstimate(job.ContentId).Bytes, job.BytesReceived));
 
-    private IEnumerable<ProjectionDemand> SelectedDemand() => EligibleDownloads
-        .Select(item => new ProjectionDemand(item.Movie.ContentId, FreshPreviewSize(item.Movie.ContentId)));
+    private IEnumerable<SavedMovieProjectionDemand> SavedMovieDemand() => _movies
+        .Where(item => item.IsSaved)
+        .Select(item =>
+        {
+            var estimate = ProjectionEstimate(item.Movie.ContentId);
+            return new SavedMovieProjectionDemand(
+                item.Movie.ContentId,
+                item.Movie.AddedAt,
+                estimate.Bytes,
+                AlreadyOnDisk: item.ManagedFile?.IsPresent == true,
+                EstimateIsStale: estimate.IsStale);
+        });
 
-    private long? FreshPreviewSize(string contentId) =>
-        !IsPreviewExpired(contentId)
-        && _previews.TryGetValue(contentId, out var preview)
-        && preview.Status == MovieSourcePreviewStatus.Available
-            ? preview.EstimatedSizeBytes
-            : null;
+    private (long? Bytes, bool IsStale) ProjectionEstimate(string contentId)
+    {
+        if (_previews.TryGetValue(contentId, out var preview)
+            && preview.Status == MovieSourcePreviewStatus.Available
+            && preview.EstimatedSizeBytes is > 0)
+        {
+            return (preview.EstimatedSizeBytes, IsPreviewExpired(contentId));
+        }
+
+        if (_initialSizeChecks.TryGetValue(contentId, out var check)
+            && check.Status == InitialSourceCheckStatus.Available
+            && check.SizeBytes is > 0)
+        {
+            return (check.SizeBytes, check.CheckedAt.AddMinutes(5) <= DateTimeOffset.UtcNow);
+        }
+
+        return (null, false);
+    }
 
     protected override async Task OnInitializedAsync()
     {
