@@ -23,6 +23,15 @@
 - [x] Add a local run guide and smoke-test the Blazor page against the configured Nuvio account.
 - [x] Complete a manual movie download in the local test environment and verify the managed copy.
 
+## Movies, Settings, Logs, and safe updates
+
+- [x] Reserve optional Jellyfin/Home Assistant credentials and env-only administrator login settings; no new integrations enabled.
+- [ ] Add bounded redacted structured application events and Logs view.
+- [ ] Add Movies/Settings navigation, protected admin login, write-only credentials editor, update check/frequency, and secure transport.
+- [ ] Add explicit source preview and estimated download-size column.
+- [ ] Add maintenance/drain protocol and least-privilege scheduled LXC updater; keep automatic updates off by default.
+- [ ] Complete tests and one coordinated rollout after trusted HTTPS/admin bootstrap is available.
+
 ## Proxmox Docker LXC deployment
 
 - [x] Add production Compose configuration using full-commit GHCR image tags, non-root UID/GID 1000, separate SSD movies/staging bind mounts, and local registry/Data Protection state.

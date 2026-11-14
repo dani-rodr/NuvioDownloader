@@ -10,10 +10,11 @@ Automatic sync is intentionally not enabled. The same application operations are
 - `ffprobe` (from FFmpeg), required to verify a video stream before publishing downloads
 - Nuvio email/password and the Nuvio API client key in local `.env`
 - AIOStreams manifest URL, configuration UUID, and configuration password in local `.env`
+- Optional Jellyfin and Home Assistant settings in local `.env` (not used by the app yet)
 
 ## Local run
 
-1. Copy `.env.example` to `.env` and fill the integration credentials. `.env` is ignored by Git.
+1. Copy `.env.example` to `.env` and fill the Nuvio/AIOStreams credentials. `.env` is ignored by Git. Leave optional Jellyfin/Home Assistant values blank until those integrations are implemented.
 2. Keep the default local destination for initial testing:
 
    ```dotenv
@@ -30,7 +31,7 @@ Automatic sync is intentionally not enabled. The same application operations are
    dotnet run --project src/NuvioDownloader.Web
    ```
 
-The app loads `.env` only when a process environment variable with the same name is not already set. Use a shell or deployment environment variable to override local settings.
+The app loads `.env` only when a process environment variable with the same name is not already set. Use a shell or deployment environment variable to override local settings. `ADMIN_USERNAME` and `ADMIN_PASSWORD_HASH` are reserved for the protected Settings login; do not enter credentials until the authentication feature is deployed. They must never be shown in the UI or logs, and there is no default administrator account.
 
 ## Run with Docker
 
