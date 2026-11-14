@@ -432,7 +432,7 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         await AtomicWriteAsync(path, bytes, mode, cancellationToken, owner, group);
     }
 
-    private static async Task AtomicWriteAsync(string path, byte[] bytes, UnixFileMode mode, CancellationToken cancellationToken,
+    private async Task AtomicWriteAsync(string path, byte[] bytes, UnixFileMode mode, CancellationToken cancellationToken,
         uint owner = 0, uint group = 0)
     {
         var directory = Path.GetDirectoryName(path)!;
@@ -448,7 +448,7 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
                 await stream.FlushAsync(cancellationToken);
                 stream.Flush(flushToDisk: true);
             }
-            if (OperatingSystem.IsLinux() && !LinuxFileMetadata.SetOwnerGroup(temporary, owner, group))
+            if (OperatingSystem.IsLinux() && enforceLinuxLayout && !LinuxFileMetadata.SetOwnerGroup(temporary, owner, group))
                 throw new UpdaterOperationException("ControlStorageUnavailable");
             File.Move(temporary, path, overwrite: true);
             if (OperatingSystem.IsLinux()) NativeFileLock.SyncDirectory(directory);

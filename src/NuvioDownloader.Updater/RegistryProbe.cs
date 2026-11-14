@@ -210,7 +210,7 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
                 await stream.FlushAsync(cancellationToken);
                 stream.Flush(flushToDisk: true);
             }
-            if (OperatingSystem.IsLinux() && !LinuxFileMetadata.SetOwnerGroup(temporary, 0, 1000))
+            if (OperatingSystem.IsLinux() && enforceLinuxLayout && !LinuxFileMetadata.SetOwnerGroup(temporary, 0, 1000))
                 throw new UpdaterOperationException("ControlStorageUnavailable");
             File.Move(temporary, StatusPath, overwrite: true);
             if (OperatingSystem.IsLinux()) NativeFileLock.SyncDirectory(directory);
