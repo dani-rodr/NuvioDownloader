@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Threading.Channels;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using NuvioDownloader.Core.Abstractions;
@@ -8,6 +9,7 @@ using NuvioDownloader.Core.Downloads;
 using NuvioDownloader.Core.Movies;
 using NuvioDownloader.Core.Logging;
 using NuvioDownloader.Infrastructure.Configuration;
+using NuvioDownloader.Infrastructure.Library;
 
 namespace NuvioDownloader.Infrastructure.Downloads;
 
@@ -19,7 +21,8 @@ public sealed class DownloadCoordinator(
     IOptions<MediaOptions> mediaOptions,
     IApplicationEventLog eventLog,
     IMaintenanceGate maintenanceGate,
-    ILibrarySnapshotStore librarySnapshots) : BackgroundService, IDownloadCoordinator
+    ILibrarySnapshotStore librarySnapshots,
+    IDbContextFactory<LibraryDbContext>? databaseContexts = null) : BackgroundService, IDownloadCoordinator
 {
     public const string HttpClientName = "download";
     private const long ProgressUpdateIntervalBytes = 2 * 1024 * 1024;
@@ -32,7 +35,7 @@ public sealed class DownloadCoordinator(
     private readonly ConcurrentDictionary<string, DownloadJobSnapshot> _jobs = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _cancellations = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentQueue<QueuedDownload> _pausedDownloads = new();
-    private readonly PersistedDownloadQueue _pendingQueue = new(mediaOptions.Value.StateRoot);
+    private readonly PersistedDownloadQueue _pendingQueue = new(mediaOptions.Value.StateRoot, databaseContexts);
     private readonly TaskCompletionSource _recoveryReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task QueueAsync(SavedMovie movie, CancellationToken cancellationToken = default) =>

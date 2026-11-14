@@ -48,7 +48,7 @@ jobs:
           fi
 
           changed_files="$(git diff --name-only "$BEFORE_SHA" "$CURRENT_SHA")"
-          if printf '%s\n' "$changed_files" | grep -Eq '^(src/|tests/NuvioDownloader\.Tests/|NuvioDownloader\.slnx$|global\.json$|Dockerfile$|\.dockerignore$|Directory\.Build\.|Directory\.Packages\.props$)'; then
+          if printf '%s\n' "$changed_files" | grep -Eq '^(src/|tests/NuvioDownloader\.Tests/|ops/lxc/|\.github/workflows/|NuvioDownloader\.slnx$|global\.json$|Dockerfile$|\.dockerignore$|Directory\.Build\.|Directory\.Packages\.props$)'; then
             echo "image=true" >> "$GITHUB_OUTPUT"
           else
             echo "image=false" >> "$GITHUB_OUTPUT"
@@ -78,7 +78,7 @@ jobs:
         run: python3 -m unittest tests/test_web_authentication.py
 
       - name: Check updater installer shell syntax
-        run: sh -n ops/lxc/install-update-helper.sh ops/lxc/provision-ghcr-read-credential.sh
+        run: sh -n ops/lxc/install-update-helper.sh ops/lxc/install-updater-binary.sh ops/lxc/provision-ghcr-read-credential.sh
 
   publish:
     if: github.event_name != 'pull_request' && (github.event_name != 'push' || needs.image-changes.outputs.image == 'true')
@@ -124,3 +124,49 @@ jobs:
           labels: ${{ steps.metadata.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  publish-updater-artifact:
+    if: github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Publish self-contained Linux updater
+        run: >-
+          dotnet publish src/NuvioDownloader.Updater/NuvioDownloader.Updater.csproj
+          --configuration Release
+          --runtime linux-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          --output artifacts/updater
+          -p:UseAppHost=true
+          -p:AssemblyName=nuvio-downloader-updater
+
+      - name: Package updater and checksum
+        shell: bash
+        env:
+          SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          chmod 0755 artifacts/updater/nuvio-downloader-updater
+          test "$(artifacts/updater/nuvio-downloader-updater --version)" = "nuvio-downloader-updater protocol=1"
+          cd artifacts
+          tar -C updater -czf "nuvio-downloader-updater-${SOURCE_REVISION}-linux-x64.tar.gz" nuvio-downloader-updater
+          sha256sum "nuvio-downloader-updater-${SOURCE_REVISION}-linux-x64.tar.gz" > "nuvio-downloader-updater-${SOURCE_REVISION}-linux-x64.tar.gz.sha256"
+          sha256sum updater/nuvio-downloader-updater >> "nuvio-downloader-updater-${SOURCE_REVISION}-linux-x64.tar.gz.sha256"
+
+      - name: Upload versioned updater artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuvio-downloader-updater-${{ github.sha }}-linux-x64
+          path: |
+            artifacts/nuvio-downloader-updater-${{ github.sha }}-linux-x64.tar.gz
+            artifacts/nuvio-downloader-updater-${{ github.sha }}-linux-x64.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 90

@@ -65,7 +65,7 @@ public sealed class FileUpdateControlClientTests
     }
 
     [Fact]
-    public async Task RequestCheckAsync_WritesOnlyFixedManualCheckMessage()
+    public async Task RequestCheckAsync_WritesOnlyVersionedCheckOnlyOperation()
     {
         var root = CreateRoot();
         try
@@ -82,11 +82,47 @@ public sealed class FileUpdateControlClientTests
 
             var client = CreateClient(root, inbox);
             var requestId = await client.RequestCheckAsync();
-            var path = Path.Combine(inbox, $"check-{requestId}.json");
+            var path = Path.Combine(inbox, "update-operation.json");
             var content = await File.ReadAllTextAsync(path);
 
-            Assert.Contains("\"action\":\"Check\"", content);
+            Assert.Contains("\"action\":\"CheckOnly\"", content);
+            Assert.Contains("\"createdAtUtc\"", content);
+            Assert.Contains("\"targetDigest\":null", content);
             Assert.DoesNotContain("image", content, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("command", content, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RequestApplyAsync_RequiresCurrentVerifiedDigestAndWritesBoundOperation()
+    {
+        var root = CreateRoot();
+        try
+        {
+            var inbox = Path.Combine(root, "inbox");
+            Directory.CreateDirectory(inbox);
+            var digest = "sha256:" + new string('a', 64);
+            await File.WriteAllTextAsync(Path.Combine(root, "status.json"), JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                helperAvailable = true,
+                status = "UpdateAvailable",
+                availableDigest = digest,
+                updatedAt = DateTimeOffset.UtcNow
+            }));
+            var client = CreateClient(root, inbox);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => client.RequestApplyAsync("sha256:" + new string('b', 64)));
+            var requestId = await client.RequestApplyAsync(digest);
+            var content = await File.ReadAllTextAsync(Path.Combine(inbox, "update-operation.json"));
+
+            Assert.Contains("\"action\":\"Apply\"", content);
+            Assert.Contains("\"targetDigest\":\"" + digest + "\"", content);
+            Assert.Contains(requestId, content, StringComparison.Ordinal);
             Assert.DoesNotContain("command", content, StringComparison.OrdinalIgnoreCase);
         }
         finally

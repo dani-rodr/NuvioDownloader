@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace NuvioDownloader.Updater;
 
@@ -24,7 +25,7 @@ internal sealed class ProcessRunner : IProcessRunner
             FileName = fileName,
             UseShellExecute = false,
             RedirectStandardOutput = true,
-            RedirectStandardError = false,
+            RedirectStandardError = true,
             RedirectStandardInput = standardInput is not null,
             CreateNoWindow = true
         };
@@ -52,8 +53,10 @@ internal sealed class ProcessRunner : IProcessRunner
         try
         {
             var outputTask = ReadBoundedOutputAsync(process.StandardOutput, timeoutSource.Token);
+            var errorTask = ReadBoundedOutputAsync(process.StandardError, timeoutSource.Token);
             await process.WaitForExitAsync(timeoutSource.Token);
             var output = await outputTask;
+            _ = await errorTask;
             return new ProcessResult(process.ExitCode, output);
         }
         catch (UpdaterOperationException)
@@ -91,11 +94,11 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
     private string TokenPath => Path.Combine(root, "control", "ghcr-read-token");
     private string StatusPath => Path.Combine(root, "control", "status", "update-status.json");
 
-    public async Task<UpdaterResult> CheckOnlyAsync(UpdaterRequest request, CancellationToken cancellationToken)
+    public async Task<UpdaterResult> CheckOnlyAsync(UpdaterRequest request, CancellationToken cancellationToken, bool acquireProcessLock = true)
     {
         if (request.Action != "CheckOnly") throw new UpdaterOperationException("UnsupportedAction");
         EnsureSecureLayout();
-        using var updateLock = AcquireUpdateLock();
+        using var updateLock = acquireProcessLock ? UpdateProcessLock.Acquire(root, enforceLinuxLayout) : null;
         var token = await ReadRegistryTokenAsync(cancellationToken);
         var login = await runner.RunAsync("docker", ["login", "ghcr.io", "--username", "dani-rodr", "--password-stdin"],
             token, TimeSpan.FromSeconds(30), cancellationToken);
@@ -128,8 +131,8 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
         if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0
             || info.Length is <= 0 or > 4096)
             throw new UpdaterOperationException("RegistryCredentialMissing");
-        if (enforceLinuxLayout && OperatingSystem.IsLinux()
-            && File.GetUnixFileMode(TokenPath) != (UnixFileMode.UserRead | UnixFileMode.UserWrite))
+        if (enforceLinuxLayout
+            && !LinuxFileMetadata.HasIdentity(TokenPath, 0, 0, UnixFileMode.UserRead | UnixFileMode.UserWrite))
             throw new UpdaterOperationException("RegistryCredentialInvalid");
         var token = await File.ReadAllTextAsync(TokenPath, cancellationToken);
         if (string.IsNullOrWhiteSpace(token) || token.Any(character => character is '\r' or '\n' or '\0'))
@@ -145,46 +148,20 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
         if (!enforceLinuxLayout) return;
         if (!OperatingSystem.IsLinux()) throw new UpdaterOperationException("ControlStorageUnavailable");
 
-        RequireDirectory(Path.Combine(root, "control"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute);
-        RequireDirectory(Path.Combine(root, "control", "status"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute);
-        RequireDirectory(Path.Combine(root, "control", "docker-config"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        RequireDirectory(Path.Combine(root, "control"), 0, 0, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute);
+        RequireDirectory(Path.Combine(root, "control", "inbox"), 0, 1000, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute | UnixFileMode.StickyBit);
+        RequireDirectory(Path.Combine(root, "control", "status"), 0, 1000, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute);
+        RequireDirectory(Path.Combine(root, "control", "docker-config"), 0, 0, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
-    private static void RequireDirectory(string path, UnixFileMode expectedMode)
+    private static void RequireDirectory(string path, uint expectedOwner, uint expectedGroup, UnixFileMode expectedMode)
     {
         if (!OperatingSystem.IsLinux()) throw new UpdaterOperationException("ControlStorageUnavailable");
         var info = new DirectoryInfo(path);
         if (!info.Exists || info.LinkTarget is not null
             || (info.Attributes & FileAttributes.ReparsePoint) != 0
-            || File.GetUnixFileMode(path) != expectedMode)
+            || !LinuxFileMetadata.HasIdentity(path, expectedOwner, expectedGroup, expectedMode))
             throw new UpdaterOperationException("ControlStorageUnavailable");
-    }
-
-    private FileStream? AcquireUpdateLock()
-    {
-        if (!enforceLinuxLayout) return null;
-        if (!OperatingSystem.IsLinux()) throw new UpdaterOperationException("ControlStorageUnavailable");
-        var path = Path.Combine(root, "control", "update-helper.lock");
-        try
-        {
-            var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            var fd = checked((int)stream.SafeFileHandle.DangerousGetHandle());
-            if (NativeFileLock.flock(fd, NativeFileLock.LockExclusive | NativeFileLock.LockNonBlocking) != 0)
-            {
-                stream.Dispose();
-                throw new UpdaterOperationException("AlreadyRunning");
-            }
-            return stream;
-        }
-        catch (UpdaterOperationException)
-        {
-            throw;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DllNotFoundException)
-        {
-            throw new UpdaterOperationException("ControlStorageUnavailable");
-        }
     }
 
     private static string ParseDigest(string output)
@@ -233,7 +210,10 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
                 await stream.FlushAsync(cancellationToken);
                 stream.Flush(flushToDisk: true);
             }
+            if (OperatingSystem.IsLinux() && !LinuxFileMetadata.SetOwnerGroup(temporary, 0, 1000))
+                throw new UpdaterOperationException("ControlStorageUnavailable");
             File.Move(temporary, StatusPath, overwrite: true);
+            if (OperatingSystem.IsLinux()) NativeFileLock.SyncDirectory(directory);
         }
         finally
         {
@@ -246,9 +226,78 @@ internal static partial class NativeFileLock
 {
     internal const int LockExclusive = 2;
     internal const int LockNonBlocking = 4;
+    private const int ReadWrite = 2;
+    private const int Create = 0x40;
+    private const int CloseOnExec = 0x80000;
+    private const int NoFollow = 0x20000;
+    private const int Directory = 0x10000;
+    private const int ReadOnly = 0;
+    private const uint PrivateMode = 0x180;
+
+    internal static SafeFileHandle OpenLockFile(string path)
+    {
+        var descriptor = open(path, ReadWrite | Create | CloseOnExec | NoFollow, PrivateMode);
+        if (descriptor < 0) throw new IOException("The updater lock could not be opened safely.");
+        return new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+    }
+
+    internal static void SyncDirectory(string path)
+    {
+        var descriptor = open(path, ReadOnly | CloseOnExec | NoFollow | Directory, 0);
+        if (descriptor < 0) throw new IOException("Updater control storage could not be synchronized.");
+        using var handle = new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+        if (fsync(descriptor) != 0) throw new IOException("Updater control storage could not be synchronized.");
+    }
+
+    [LibraryImport("libc", EntryPoint = "open", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int open(string path, int flags, uint mode);
+
+    [LibraryImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    private static partial int fsync(int fileDescriptor);
 
     [LibraryImport("libc", EntryPoint = "flock", SetLastError = true)]
     internal static partial int flock(int fileDescriptor, int operation);
+}
+
+internal static class UpdateProcessLock
+{
+    public static FileStream? Acquire(string root, bool enforceLinuxLayout)
+    {
+        if (!enforceLinuxLayout) return null;
+        if (!OperatingSystem.IsLinux()) throw new UpdaterOperationException("ControlStorageUnavailable");
+        var controlDirectory = Path.Combine(root, "control");
+        var controlInfo = new DirectoryInfo(controlDirectory);
+        if (!controlInfo.Exists || controlInfo.LinkTarget is not null
+            || !LinuxFileMetadata.HasIdentity(controlDirectory, 0, 0,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute))
+            throw new UpdaterOperationException("ControlStorageUnavailable");
+        var path = Path.Combine(root, "control", "update-helper.lock");
+        try
+        {
+            var handle = NativeFileLock.OpenLockFile(path);
+            var stream = new FileStream(handle, FileAccess.ReadWrite);
+            if (!LinuxFileMetadata.HasIdentity(path, 0, 0, UnixFileMode.UserRead | UnixFileMode.UserWrite))
+            {
+                stream.Dispose();
+                throw new UpdaterOperationException("ControlStorageUnavailable");
+            }
+            var fd = checked((int)stream.SafeFileHandle.DangerousGetHandle());
+            if (NativeFileLock.flock(fd, NativeFileLock.LockExclusive | NativeFileLock.LockNonBlocking) != 0)
+            {
+                stream.Dispose();
+                throw new UpdaterOperationException("AlreadyRunning");
+            }
+            return stream;
+        }
+        catch (UpdaterOperationException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DllNotFoundException)
+        {
+            throw new UpdaterOperationException("ControlStorageUnavailable");
+        }
+    }
 }
 
 internal sealed class UpdaterOperationException(string code) : Exception(code)

@@ -1,5 +1,8 @@
 using System.Text.Json;
+using System.Security.Cryptography;
+using Microsoft.EntityFrameworkCore;
 using NuvioDownloader.Core.Movies;
+using NuvioDownloader.Infrastructure.Library;
 
 namespace NuvioDownloader.Infrastructure.Downloads;
 
@@ -12,10 +15,13 @@ internal sealed class PersistedDownloadQueue
     private readonly string _path;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public PersistedDownloadQueue(string stateRoot)
+    private readonly IDbContextFactory<LibraryDbContext>? _contexts;
+
+    public PersistedDownloadQueue(string stateRoot, IDbContextFactory<LibraryDbContext>? contexts = null)
     {
         _directory = Path.GetFullPath(stateRoot);
         _path = Path.Combine(_directory, "download-queue.json");
+        _contexts = contexts;
     }
 
     public async Task<IReadOnlyList<PendingDownload>> ReadAsync(CancellationToken cancellationToken)
@@ -139,12 +145,16 @@ internal sealed class PersistedDownloadQueue
 
     private async Task<List<PersistedJob>> ReadCoreAsync(CancellationToken cancellationToken)
     {
+        List<PersistedJob>? jobs = null;
         try
         {
             var info = new FileInfo(_path);
             if (!info.Exists)
             {
-                return [];
+                jobs = await RecoverFromSqliteAsync(cancellationToken);
+                if (jobs is null) return [];
+                await WriteProjectionAsync(jobs, cancellationToken);
+                return jobs;
             }
             if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length is <= 0 or > MaximumStateBytes)
             {
@@ -180,16 +190,23 @@ internal sealed class PersistedDownloadQueue
             {
                 throw new InvalidDataException("The persisted download queue is invalid.");
             }
-            return state.Jobs;
+            jobs = state.Jobs;
         }
         catch (FileNotFoundException)
         {
-            return [];
+            jobs = await RecoverFromSqliteAsync(cancellationToken) ?? [];
+            await WriteProjectionAsync(jobs, cancellationToken);
         }
-        catch (JsonException exception)
+        catch (JsonException)
         {
-            throw new InvalidDataException("The persisted download queue is invalid.", exception);
+            jobs = await RecoverFromSqliteAsync(cancellationToken)
+                ?? throw new InvalidDataException("The persisted download queue is invalid and no verified SQLite recovery copy is available.");
+            await WriteProjectionAsync(jobs, cancellationToken);
         }
+
+        if (jobs is null) throw new InvalidDataException("The persisted download queue is invalid.");
+        await SyncSqliteAsync(jobs, cancellationToken);
+        return jobs;
     }
 
     private async Task WriteCoreAsync(List<PersistedJob> jobs, CancellationToken cancellationToken)
@@ -220,6 +237,7 @@ internal sealed class PersistedDownloadQueue
             }
 
             File.Move(temporaryPath, _path, overwrite: true);
+            await SyncSqliteAsync(jobs, cancellationToken);
         }
         finally
         {
@@ -235,6 +253,81 @@ internal sealed class PersistedDownloadQueue
         job.StagingFileName,
         job.BytesReceived,
         job.Cancelled);
+
+    private async Task<List<PersistedJob>?> RecoverFromSqliteAsync(CancellationToken cancellationToken)
+    {
+        if (_contexts is null) return null;
+        await using var db = await _contexts.CreateDbContextAsync(cancellationToken);
+        var rows = await db.DownloadRecovery.AsNoTracking().OrderBy(row => row.AddedAt).ToArrayAsync(cancellationToken);
+        var marker = await db.LegacyStateImports.AsNoTracking().SingleOrDefaultAsync(
+            row => row.Component == "download-queue", cancellationToken);
+        if (marker is null && rows.Length == 0) return [];
+        if (marker is null || marker.ImportedRecords != rows.Length)
+            throw new InvalidDataException("The SQLite download recovery copy is ambiguous; refusing to requeue work.");
+        var recovered = rows.Select(row => new PersistedJob(row.MovieId, row.ContentId, row.Title, row.ReleaseInfo,
+            row.AddedAt, row.StagingFileName, row.BytesReceived, row.Cancelled)).ToList();
+        if (recovered.Count > MaximumJobs || recovered.Any(job => !IsValid(job))
+            || recovered.Select(job => job.ContentId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != recovered.Count)
+            throw new InvalidDataException("The SQLite download recovery copy is invalid; refusing to requeue work.");
+        return recovered;
+    }
+
+    private async Task SyncSqliteAsync(IReadOnlyList<PersistedJob> jobs, CancellationToken cancellationToken)
+    {
+        if (_contexts is null) return;
+        await using var db = await _contexts.CreateDbContextAsync(cancellationToken);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new PersistedState(1, jobs.ToList()), JsonOptions);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.DownloadRecovery.ExecuteDeleteAsync(cancellationToken);
+        db.DownloadRecovery.AddRange(jobs.Select(job => new DownloadRecoveryRow
+        {
+            ContentId = job.ContentId,
+            MovieId = job.Id,
+            Title = job.Title,
+            ReleaseInfo = job.ReleaseInfo,
+            AddedAt = job.AddedAt,
+            StagingFileName = job.StagingFileName,
+            BytesReceived = job.BytesReceived,
+            Cancelled = job.Cancelled
+        }));
+        var marker = await db.LegacyStateImports.SingleOrDefaultAsync(row => row.Component == "download-queue", cancellationToken);
+        if (marker is null)
+        {
+            marker = new LegacyStateImportRow { Component = "download-queue" };
+            db.LegacyStateImports.Add(marker);
+        }
+        marker.SourceSha256 = digest;
+        marker.ImportedRecords = jobs.Count;
+        marker.ImportedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private async Task WriteProjectionAsync(List<PersistedJob> jobs, CancellationToken cancellationToken)
+    {
+        Directory.CreateDirectory(_directory);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(new PersistedState(1, jobs), JsonOptions);
+        if (payload.Length is <= 0 or > MaximumStateBytes)
+            throw new InvalidDataException("The persisted download queue exceeds its size limit.");
+        var temporaryPath = Path.Combine(_directory, $".download-queue-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true))
+            {
+                SetPrivateMode(temporaryPath);
+                await stream.WriteAsync(payload, cancellationToken);
+                await stream.FlushAsync(cancellationToken);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporaryPath, _path, overwrite: true);
+            await SyncSqliteAsync(jobs, cancellationToken);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+        }
+    }
 
     private static bool IsValid(PersistedJob job) =>
         !string.IsNullOrWhiteSpace(job.Id) && job.Id.Length <= 256

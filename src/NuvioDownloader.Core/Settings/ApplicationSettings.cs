@@ -11,9 +11,10 @@ public enum UpdateCheckFrequency
 public sealed record ApplicationSettings(
     int SchemaVersion = 1,
     bool AutomaticUpdatesEnabled = true,
-    UpdateCheckFrequency UpdateFrequency = UpdateCheckFrequency.FifteenMinutes);
+    UpdateCheckFrequency UpdateFrequency = UpdateCheckFrequency.FifteenMinutes,
+    long ProjectionRevision = 0);
 
-public sealed record ApplicationSettingsReadResult(ApplicationSettings Settings, bool IsCorrupt);
+public sealed record ApplicationSettingsReadResult(ApplicationSettings Settings, bool IsCorrupt, bool IsMissing = false);
 
 public sealed record UpdateStatusSnapshot(
     bool HelperAvailable,
@@ -34,6 +35,7 @@ public interface IUpdateControlClient
 {
     Task<UpdateStatusSnapshot> ReadStatusAsync(CancellationToken cancellationToken = default);
     Task<string> RequestCheckAsync(CancellationToken cancellationToken = default);
+    Task<string> RequestApplyAsync(string digest, CancellationToken cancellationToken = default);
 }
 
 public interface IIntegrationCredentialClient

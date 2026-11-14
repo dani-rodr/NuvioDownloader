@@ -5,7 +5,7 @@ using NuvioDownloader.Core.Settings;
 
 namespace NuvioDownloader.Infrastructure.Configuration;
 
-public sealed class JsonFileApplicationSettingsStore(
+public sealed partial class JsonFileApplicationSettingsStore(
     IOptions<MediaOptions> mediaOptions,
     ILogger<JsonFileApplicationSettingsStore> logger) : IApplicationSettingsStore
 {
@@ -31,7 +31,7 @@ public sealed class JsonFileApplicationSettingsStore(
             }
             catch (DirectoryNotFoundException)
             {
-                return new ApplicationSettingsReadResult(new ApplicationSettings(), IsCorrupt: false);
+                return new ApplicationSettingsReadResult(new ApplicationSettings(), IsCorrupt: false, IsMissing: true);
             }
             if ((directoryAttributes & FileAttributes.Directory) == 0
                 || (directoryAttributes & FileAttributes.ReparsePoint) != 0)
@@ -51,7 +51,7 @@ public sealed class JsonFileApplicationSettingsStore(
             }
             catch (FileNotFoundException)
             {
-                return new ApplicationSettingsReadResult(new ApplicationSettings(), IsCorrupt: false);
+                return new ApplicationSettingsReadResult(new ApplicationSettings(), IsCorrupt: false, IsMissing: true);
             }
             if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0
                 || new FileInfo(SettingsPath).Length is <= 0 or > MaximumSettingsBytes)
@@ -71,7 +71,7 @@ public sealed class JsonFileApplicationSettingsStore(
             }
 
             var settings = document.RootElement.Deserialize<ApplicationSettings>(JsonOptions);
-            if (settings is null || settings.SchemaVersion != 1 || !Enum.IsDefined(settings.UpdateFrequency))
+            if (settings is null || settings.SchemaVersion != 1 || !Enum.IsDefined(settings.UpdateFrequency) || settings.ProjectionRevision < 0)
             {
                 return CorruptSettings();
             }
@@ -91,7 +91,7 @@ public sealed class JsonFileApplicationSettingsStore(
 
     public async Task SaveAsync(ApplicationSettings settings, CancellationToken cancellationToken = default)
     {
-        if (settings.SchemaVersion != 1 || !Enum.IsDefined(settings.UpdateFrequency))
+        if (settings.SchemaVersion != 1 || !Enum.IsDefined(settings.UpdateFrequency) || settings.ProjectionRevision < 0)
         {
             throw new ArgumentException("Application settings contain an unsupported value.", nameof(settings));
         }
@@ -107,9 +107,11 @@ public sealed class JsonFileApplicationSettingsStore(
                 SetMode(temporaryPath);
                 await JsonSerializer.SerializeAsync(stream, settings, JsonOptions, cancellationToken);
                 await stream.FlushAsync(cancellationToken);
+                stream.Flush(flushToDisk: true);
             }
 
             File.Move(temporaryPath, SettingsPath, overwrite: true);
+            if (OperatingSystem.IsLinux()) SettingsDirectoryDurability.Sync(directory);
             SetMode(SettingsPath);
         }
         finally
@@ -150,5 +152,36 @@ public sealed class JsonFileApplicationSettingsStore(
         {
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
+    }
+
+    internal static partial class SettingsDirectoryDurability
+    {
+        private const int ReadOnly = 0;
+        private const int CloseOnExec = 0x80000;
+        private const int NoFollow = 0x20000;
+        private const int Directory = 0x10000;
+
+        public static void Sync(string path)
+        {
+            var descriptor = Open(path, ReadOnly | CloseOnExec | NoFollow | Directory, 0);
+            if (descriptor < 0) throw new IOException("The settings directory could not be synchronized.");
+            try
+            {
+                if (Fsync(descriptor) != 0) throw new IOException("The settings directory could not be synchronized.");
+            }
+            finally
+            {
+                _ = Close(descriptor);
+            }
+        }
+
+        [System.Runtime.InteropServices.LibraryImport("libc", EntryPoint = "open", SetLastError = true, StringMarshalling = System.Runtime.InteropServices.StringMarshalling.Utf8)]
+        private static partial int Open(string path, int flags, uint mode);
+
+        [System.Runtime.InteropServices.LibraryImport("libc", EntryPoint = "fsync", SetLastError = true)]
+        private static partial int Fsync(int descriptor);
+
+        [System.Runtime.InteropServices.LibraryImport("libc", EntryPoint = "close", SetLastError = true)]
+        private static partial int Close(int descriptor);
     }
 }

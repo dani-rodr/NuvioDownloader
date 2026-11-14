@@ -94,13 +94,15 @@ public static class DependencyInjection
         services.AddSingleton<INuvioLibraryClient, NuvioApiClient>();
         services.AddSingleton<IMovieSourceResolver, AioStreamsSourceResolver>();
         services.AddSingleton<IMovieSourcePreviewService, MovieSourcePreviewService>();
+        services.AddSingleton<SqliteManagedMovieRegistry>();
         services.AddSingleton<IManagedMovieStorage, ManagedMediaStorage>();
         services.AddSingleton<IVideoFileValidator, FfprobeVideoFileValidator>();
         services.AddSingleton<IMaintenanceGate>(_ => new MaintenanceGate(startClosed: true));
         services.AddSingleton<IApplicationEventLog>(provider => new JsonlApplicationEventLog(
             configuration["APP_STATE_DIR"] ?? "./data/state",
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<JsonlApplicationEventLog>>()));
-        services.AddSingleton<IApplicationSettingsStore, JsonFileApplicationSettingsStore>();
+        services.AddSingleton<JsonFileApplicationSettingsStore>();
+        services.AddSingleton<IApplicationSettingsStore, SqliteApplicationSettingsStore>();
         services.AddSingleton<IUpdateControlClient, FileUpdateControlClient>();
         services.AddSingleton<IIntegrationCredentialClient, FileIntegrationCredentialClient>();
         var databasePath = Path.Combine(stateRoot, "nuvio.db");
@@ -117,6 +119,7 @@ public static class DependencyInjection
         services.AddSingleton<ILibraryCheckPreferencesStore, SqliteLibraryCheckPreferencesStore>();
         services.AddSingleton(TimeProvider.System);
         services.AddHostedService<LibraryDatabaseInitializer>();
+        services.AddHostedService<ApplicationSettingsProjectionInitializer>();
         services.AddHostedService<CredentialCacheAcknowledgmentWorker>();
         services.AddHostedService<LibraryCheckWorker>();
         services.AddSingleton<InitialSourceEstimateScanner>();

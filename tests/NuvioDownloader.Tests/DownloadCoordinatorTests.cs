@@ -1,5 +1,7 @@
 using System.Net;
 using Microsoft.Extensions.Options;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using NuvioDownloader.Core.Abstractions;
 using NuvioDownloader.Core.Downloads;
 using NuvioDownloader.Core.Movies;
@@ -8,6 +10,7 @@ using NuvioDownloader.Core.Storage;
 using NuvioDownloader.Infrastructure.Configuration;
 using NuvioDownloader.Infrastructure.Downloads;
 using NuvioDownloader.Infrastructure.Maintenance;
+using NuvioDownloader.Infrastructure.Library;
 
 namespace NuvioDownloader.Tests;
 
@@ -166,6 +169,57 @@ public sealed class DownloadCoordinatorTests
                 await File.ReadAllTextAsync(Path.Combine(stateRoot, "download-queue.json")));
             Assert.Empty(queue.RootElement.GetProperty("jobs").EnumerateArray());
             await coordinator.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Startup_MirrorsRecoveryQueueToSqliteAndRepairsCorruptProjection()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var stateRoot = Path.Combine(root, "state");
+            Directory.CreateDirectory(stateRoot);
+            var queuePath = Path.Combine(stateRoot, "download-queue.json");
+            await File.WriteAllTextAsync(queuePath,
+                "{\"schemaVersion\":1,\"jobs\":[{\"id\":\"row\",\"contentId\":\"tt1234567\",\"title\":\"Test Movie\",\"releaseInfo\":\"2026\",\"addedAt\":\"2026-11-14T00:00:00+00:00\",\"stagingFileName\":null,\"bytesReceived\":0,\"cancelled\":false}]}");
+            var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(stateRoot, "nuvio.db"), Pooling = false
+            }.ToString();
+            var generations = new CacheGenerationStore(stateRoot, "profile-test", "source-test");
+            var dbOptions = new DbContextOptionsBuilder<LibraryDbContext>().UseSqlite(connectionString).Options;
+            var contexts = new TestContextFactory(dbOptions, generations);
+            await new LibraryDatabaseInitializer(contexts, Options.Create(new LibraryCheckOptions()),
+                NullLogger<LibraryDatabaseInitializer>.Instance).StartAsync(CancellationToken.None);
+
+            var first = CreateCoordinator(new FakeStorage(root), new FakeValidator(),
+                new StubHandler(_ => throw new InvalidOperationException("Drained recovery must not issue requests")), 4,
+                gate: new MaintenanceGate(startClosed: true), databaseContexts: contexts);
+            await first.StartAsync(CancellationToken.None);
+            await first.WaitForRecoveryAsync();
+            await first.StopAsync(CancellationToken.None);
+
+            await File.WriteAllTextAsync(queuePath, "{broken");
+            var second = CreateCoordinator(new FakeStorage(root), new FakeValidator(),
+                new StubHandler(_ => throw new InvalidOperationException("Drained recovery must not issue requests")), 4,
+                gate: new MaintenanceGate(startClosed: true), databaseContexts: contexts);
+            await second.StartAsync(CancellationToken.None);
+            await second.WaitForRecoveryAsync();
+
+            using var recoveredProjection = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(queuePath));
+            Assert.Equal("tt1234567", Assert.Single(recoveredProjection.RootElement.GetProperty("jobs").EnumerateArray())
+                .GetProperty("contentId").GetString());
+            await using var connection = new Microsoft.Data.Sqlite.SqliteConnection(connectionString);
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM DownloadRecovery WHERE ContentId = 'tt1234567';";
+            Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
+            await second.StopAsync(CancellationToken.None);
         }
         finally
         {
@@ -337,7 +391,8 @@ public sealed class DownloadCoordinatorTests
         HttpMessageHandler handler,
         long sizeBytes,
         long maximumBytes = 1024,
-        MaintenanceGate? gate = null) =>
+        MaintenanceGate? gate = null,
+        IDbContextFactory<LibraryDbContext>? databaseContexts = null) =>
         new(
             new FakeResolver(sizeBytes),
             storage,
@@ -352,7 +407,16 @@ public sealed class DownloadCoordinatorTests
             }),
             new FakeEventLog(),
             gate ?? new MaintenanceGate(),
-            new AlwaysSavedLibrarySnapshotStore());
+            new AlwaysSavedLibrarySnapshotStore(),
+            databaseContexts);
+
+    private sealed class TestContextFactory(DbContextOptions<LibraryDbContext> options, CacheGenerationStore generations)
+        : IDbContextFactory<LibraryDbContext>
+    {
+        public LibraryDbContext CreateDbContext() => new(options, generations);
+        public Task<LibraryDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(CreateDbContext());
+    }
 
     private static async Task WaitForTerminalJobAsync(DownloadCoordinator coordinator)
     {

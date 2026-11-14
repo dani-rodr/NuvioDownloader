@@ -110,8 +110,12 @@ class UpdateHelper:
                 return recovery
 
             request = self._consume_request()
+            if request is None and force_check:
+                request = HelperRequest("CheckOnly", uuid.uuid4().hex, {})
             settings = self._read_settings()
             state = self._read_helper_state()
+            if request is not None and request.kind == "InvalidUpdateOperation":
+                raise HelperFailure("ControlStorageUnavailable")
             if request is not None and request.kind == "CredentialChange":
                 return self._apply_credentials(request, settings, state)
 
@@ -143,6 +147,38 @@ class UpdateHelper:
 
             if not available:
                 return self._write_status("UpToDate", "The installed image is current.", settings, state, request_id, latest_digest)
+
+            if request is not None and request.kind == "CheckOnly":
+                return self._write_status(
+                    "UpdateAvailable",
+                    "A newer image is available; this check did not apply it.",
+                    settings,
+                    state,
+                    request_id,
+                    latest_digest,
+                )
+
+            if request is not None and request.kind == "Apply":
+                if request.payload.get("targetDigest") != latest_digest:
+                    return self._write_status(
+                        "UpdateAvailable",
+                        "The requested image is no longer the latest verified image; check again before applying.",
+                        settings,
+                        state,
+                        request_id,
+                        latest_digest,
+                    )
+                previous_digest = self._running_digest(running_image_id)
+                if previous_digest is None:
+                    return self._write_status(
+                        "RollbackReferenceUnavailable",
+                        "A digest-pinned rollback reference could not be confirmed; the update was not applied.",
+                        settings,
+                        state,
+                        request_id,
+                        latest_digest,
+                    )
+                return self._apply_update(f"latest@{previous_digest}", latest_digest, settings, state, request_id)
 
             if settings.valid and settings.auto_update:
                 previous_digest = self._running_digest(running_image_id)
@@ -874,8 +910,58 @@ class UpdateHelper:
                 raise HelperFailure("ControlRequestUnavailable") from None
             return HelperRequest("CredentialChange", request_id, payload)
 
+        update_request = self._consume_update_operation()
+        if update_request is not None:
+            return update_request
+
         check_request_id = self._consume_check_request()
-        return HelperRequest("Check", check_request_id, {}) if check_request_id is not None else None
+        return HelperRequest("CheckOnly", check_request_id, {}) if check_request_id is not None else None
+
+    def _consume_update_operation(self) -> HelperRequest | None:
+        path = self.inbox_dir / "update-operation.json"
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return None
+        if info.st_uid != self.app_uid or not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            return None
+
+        raw = self._read_untrusted_file(path, MAX_REQUEST_BYTES, expected_uid=self.app_uid, expected_mode=0o600)
+        request_id = uuid.uuid4().hex
+        if raw is None:
+            self._remove_untrusted_request(path)
+            return HelperRequest("InvalidUpdateOperation", request_id, {})
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+            if (not isinstance(payload, dict)
+                or set(payload) != {"schemaVersion", "requestId", "action", "createdAtUtc", "targetDigest"}
+                or payload.get("schemaVersion") != 1
+                or not isinstance(payload.get("requestId"), str)
+                or not re.fullmatch(r"[0-9a-f]{32}", payload["requestId"])
+                or payload.get("action") not in {"CheckOnly", "Apply"}
+                or not isinstance(payload.get("createdAtUtc"), str)):
+                raise ValueError
+            created_at = datetime.fromisoformat(payload["createdAtUtc"].replace("Z", "+00:00"))
+            if created_at.tzinfo is None or abs((self.clock() - created_at.astimezone(timezone.utc)).total_seconds()) > 600:
+                raise ValueError
+            target_digest = payload.get("targetDigest")
+            if payload["action"] == "CheckOnly":
+                if target_digest is not None:
+                    raise ValueError
+            elif not isinstance(target_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", target_digest):
+                raise ValueError
+            request_id = payload["requestId"]
+        except (UnicodeError, ValueError, TypeError, json.JSONDecodeError):
+            self._remove_untrusted_request(path)
+            return HelperRequest("InvalidUpdateOperation", request_id, {})
+
+        try:
+            path.unlink()
+        except OSError:
+            raise HelperFailure("ControlRequestUnavailable") from None
+        return HelperRequest(payload["action"], request_id, payload)
 
     def _read_settings(self) -> RuntimeSettings:
         try:

@@ -262,7 +262,7 @@ public sealed class SqliteLibrarySnapshotStoreTests
     }
 
     [Fact]
-    public async Task Initializer_MigratesExistingVersionTwoDatabaseToInitialSourceChecks()
+    public async Task Initializer_MigratesExistingVersionTwoDatabaseToAdditiveStateTablesWithoutChangingCompatibilityVersion()
     {
         var directory = Path.Combine(Path.GetTempPath(), "nuvio-sqlite-v2-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -290,6 +290,8 @@ public sealed class SqliteLibrarySnapshotStoreTests
             Assert.Equal(2L, (long)(await command.ExecuteScalarAsync())!);
             command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'InitialSourceChecks';";
             Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
+            command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('ApplicationSettings', 'ManagedMovieRegistry', 'DownloadRecovery', 'ApplicationEvents', 'UpdateOperations', 'LegacyStateImports');";
+            Assert.Equal(6L, (long)(await command.ExecuteScalarAsync())!);
         }
         finally
         {

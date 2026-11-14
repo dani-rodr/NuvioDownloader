@@ -6,6 +6,19 @@ namespace NuvioDownloader.Tests;
 public sealed class UpdaterRequestReaderTests
 {
     [Fact]
+    public async Task Command_ReportsStableProtocolVersionForBootstrapHealthCheck()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        var result = await UpdaterCommand.RunAsync(["--version"], output, error, CancellationToken.None);
+
+        Assert.Equal(0, result);
+        Assert.Equal("nuvio-downloader-updater protocol=1" + Environment.NewLine, output.ToString());
+        Assert.Empty(error.ToString());
+    }
+
+    [Fact]
     public async Task Command_RejectsArbitraryPathsAndShellStyleArguments()
     {
         using var output = new StringWriter();

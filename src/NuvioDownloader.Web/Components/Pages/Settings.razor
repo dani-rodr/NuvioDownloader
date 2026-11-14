@@ -163,6 +163,10 @@
             <div class="d-flex gap-2 flex-wrap">
                 <button class="btn btn-primary" @onclick="SaveUpdateSettingsAsync" disabled="@(!_status.HelperAvailable || _saving || _settingsCorrupt)">Save update preferences</button>
                 <button class="btn btn-outline-primary" @onclick="CheckForUpdatesAsync" disabled="@(!_status.HelperAvailable || _checking)">@(_checking ? "Requesting…" : "Check for updates")</button>
+                @if (_status.Status == "UpdateAvailable" && _status.AvailableDigest is not null)
+                {
+                    <button class="btn btn-warning" @onclick="ApplyAvailableUpdateAsync" disabled="@(!_status.HelperAvailable || _checking || !_status.AvailableDigest.StartsWith("sha256:", StringComparison.Ordinal))">Apply verified update</button>
+                }
                 <button class="btn btn-outline-secondary" @onclick="RefreshStatusAsync" disabled="@_loadingStatus">Refresh status</button>
             </div>
             <p class="small mt-3 mb-1"><strong>Updater:</strong> @_status.Message</p>
@@ -178,7 +182,7 @@
             {
                 <p class="small mt-2" role="status">@_statusMessage</p>
             }
-            <p class="small muted mt-2 mb-0">Application updates are independent of movie downloads. Checks never install anything by themselves; apply is allowed only when enabled and the safe helper confirms the app is idle.</p>
+            <p class="small muted mt-2 mb-0">Manual checks only report an available image. Applying requires its verified digest and an idle application; scheduled automatic updates follow the saved preference.</p>
             @if (_settingsCorrupt)
             {
                 <p class="text-danger mt-2 mb-0">Saved update settings were invalid. Automatic updates are disabled and defaults are shown.</p>
@@ -307,6 +311,29 @@
         {
             await UpdateControl.RequestCheckAsync();
             _statusMessage = "Update check requested. Refresh status in a few minutes.";
+        }
+        catch (InvalidOperationException exception)
+        {
+            _statusMessage = exception.Message;
+        }
+        finally
+        {
+            _checking = false;
+        }
+    }
+
+    private async Task ApplyAvailableUpdateAsync()
+    {
+        var digest = _status.AvailableDigest;
+        if (!IsSecureAdminSession() || !_status.HelperAvailable || _status.Status != "UpdateAvailable" || digest is null)
+            return;
+
+        _checking = true;
+        _statusMessage = null;
+        try
+        {
+            await UpdateControl.RequestApplyAsync(digest);
+            _statusMessage = "Apply request accepted. The helper will drain active work before replacing the app.";
         }
         catch (InvalidOperationException exception)
         {

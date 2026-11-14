@@ -14,7 +14,8 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         "ComposeUnavailable", "ComposeOperationFailed", "ImageDigestUnavailable", "MediaStorageUnavailable",
         "MediaStorageMarkerMismatch", "ReadinessFailed", "RollbackFailed", "UnexpectedFailure",
         "ControlStorageUnavailable", "ConfigurationUnavailable", "ConfigurationPermissionsInvalid", "UpdateRecoveryRequired", "MaintenanceReleaseFailed",
-        "CredentialRequestInvalid", "CredentialsApplied", "CredentialsRolledBack", "CredentialRecoveryRequired", "RollbackReferenceUnavailable"
+        "CredentialRequestInvalid", "CredentialsApplied", "CredentialsRolledBack", "CredentialRecoveryRequired", "RollbackReferenceUnavailable",
+        "TargetDigestNotAvailable"
     };
     private static readonly IReadOnlyDictionary<string, string> SafeMessages = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -47,7 +48,8 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         ["CredentialRequestInvalid"] = "The credential request was rejected.",
         ["CredentialsApplied"] = "Integration credentials were updated and the application restarted.",
         ["CredentialsRolledBack"] = "Credential changes failed after restart; the previous configuration was restored.",
-        ["CredentialRecoveryRequired"] = "Credential recovery is required; maintenance remains closed."
+        ["CredentialRecoveryRequired"] = "Credential recovery is required; maintenance remains closed.",
+        ["TargetDigestNotAvailable"] = "The requested image is no longer the currently verified available update."
     };
     private readonly SemaphoreSlim _requestGate = new(1, 1);
     private DateTimeOffset _lastRequestAt = DateTimeOffset.MinValue;
@@ -92,19 +94,34 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
     }
 
     public async Task<string> RequestCheckAsync(CancellationToken cancellationToken = default)
+        => await RequestOperationAsync("CheckOnly", null, cancellationToken);
+
+    public async Task<string> RequestApplyAsync(string digest, CancellationToken cancellationToken = default)
     {
+        if (digest.Length != 71 || !digest.StartsWith("sha256:", StringComparison.Ordinal)
+            || digest.AsSpan(7).IndexOfAnyExcept("0123456789abcdef") >= 0)
+            throw new InvalidOperationException("The verified update digest is invalid.");
+
         var status = await ReadStatusAsync(cancellationToken);
-        if (!status.HelperAvailable)
+        if (!status.HelperAvailable || status.Status != "UpdateAvailable"
+            || !string.Equals(status.AvailableDigest, digest, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("The update helper is not ready.");
+            throw new InvalidOperationException("The requested image is not the currently verified available update.");
         }
 
+        return await RequestOperationAsync("Apply", digest, cancellationToken);
+    }
+
+    private async Task<string> RequestOperationAsync(string action, string? digest, CancellationToken cancellationToken)
+    {
+        var status = await ReadStatusAsync(cancellationToken);
+        if (!status.HelperAvailable) throw new InvalidOperationException("The update helper is not ready.");
         await _requestGate.WaitAsync(cancellationToken);
         try
         {
             if (DateTimeOffset.UtcNow - _lastRequestAt < TimeSpan.FromMinutes(1))
             {
-                throw new InvalidOperationException("A check was requested recently. Wait a minute before requesting another.");
+                throw new InvalidOperationException("An update operation was requested recently. Wait a minute before requesting another.");
             }
 
             var inbox = new DirectoryInfo(InboxPath);
@@ -114,9 +131,10 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
             }
 
             var id = Guid.NewGuid().ToString("N");
-            var path = Path.Combine(InboxPath, $"check-{id}.json");
-            var temp = Path.Combine(InboxPath, $".check-{id}.tmp");
-            var payload = JsonSerializer.SerializeToUtf8Bytes(new CheckRequest(1, id, "Check"), JsonOptions);
+            var path = Path.Combine(InboxPath, "update-operation.json");
+            var temp = Path.Combine(InboxPath, $".update-operation-{id}.tmp");
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new UpdateOperationRequest(1, id, action,
+                DateTimeOffset.UtcNow, digest), JsonOptions);
             try
             {
                 await using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true))
@@ -163,5 +181,6 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         string? LastCheckAt,
         string? AvailableDigest);
 
-    private sealed record CheckRequest(int SchemaVersion, string RequestId, string Action);
+    private sealed record UpdateOperationRequest(int SchemaVersion, string RequestId, string Action,
+        DateTimeOffset CreatedAtUtc, string? TargetDigest);
 }

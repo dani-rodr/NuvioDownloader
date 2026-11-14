@@ -11,6 +11,12 @@ internal static class UpdaterCommand
 
     public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
+        if (args.Length == 1 && args[0] == "--version")
+        {
+            await output.WriteLineAsync($"nuvio-downloader-updater protocol={ProtocolVersion}");
+            return 0;
+        }
+
         if (args.Length != 1 || args[0] != "--run")
         {
             await error.WriteLineAsync("Usage: nuvio-downloader-updater --run");
@@ -19,27 +25,51 @@ internal static class UpdaterCommand
 
         try
         {
-            var request = await UpdaterRequestReader.ReadAsync(RequestPath, cancellationToken);
+            using var updateLock = UpdateProcessLock.Acquire("/opt/nuvio-downloader", enforceLinuxLayout: true);
+            var applier = new UpdateApplier("/opt/nuvio-downloader", new ProcessRunner(), TimeProvider.System);
+            var recovered = await applier.RecoverAsync(cancellationToken, acquireProcessLock: false);
+            if (recovered is not null)
+            {
+                await output.WriteLineAsync(JsonSerializer.Serialize(recovered, JsonOptions));
+                return 0;
+            }
+
+            var request = await UpdaterRequestReader.ReadAsync(RequestPath, cancellationToken, enforceLinuxLayout: true);
+
             if (request is null)
             {
                 await output.WriteLineAsync("{\"schemaVersion\":1,\"status\":\"NoRequest\"}");
                 return 0;
             }
 
-            if (request.Action == "CheckOnly")
+            try
             {
-                var probe = new RegistryProbe("/opt/nuvio-downloader", new ProcessRunner(), TimeProvider.System);
-                var result = await probe.CheckOnlyAsync(request, cancellationToken);
-                await output.WriteLineAsync(JsonSerializer.Serialize(result, JsonOptions));
-                return 0;
-            }
+                if (request.Action == "CheckOnly")
+                {
+                    var probe = new RegistryProbe("/opt/nuvio-downloader", new ProcessRunner(), TimeProvider.System);
+                    var result = await probe.CheckOnlyAsync(request, cancellationToken, acquireProcessLock: false);
+                    await output.WriteLineAsync(JsonSerializer.Serialize(result, JsonOptions));
+                    return 0;
+                }
 
-            await output.WriteLineAsync(JsonSerializer.Serialize(new UpdaterResult(
-                ProtocolVersion,
-                request.RequestId,
-                "Rejected",
-                "Updater operation is not enabled in this build."), JsonOptions));
-            return 3;
+                if (request.Action == "Apply")
+                {
+                    var result = await applier.ApplyAsync(request, cancellationToken, acquireProcessLock: false);
+                    await output.WriteLineAsync(JsonSerializer.Serialize(result, JsonOptions));
+                    return 0;
+                }
+
+                await output.WriteLineAsync(JsonSerializer.Serialize(new UpdaterResult(
+                    ProtocolVersion,
+                    request.RequestId,
+                    "Rejected",
+                    "Updater action is not supported."), JsonOptions));
+                return 3;
+            }
+            finally
+            {
+                UpdaterRequestReader.DeleteConsumed(RequestPath);
+            }
         }
         catch (UpdaterProtocolException)
         {
@@ -73,12 +103,15 @@ internal static class UpdaterRequestReader
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
-    public static async Task<UpdaterRequest?> ReadAsync(string path, CancellationToken cancellationToken)
+    public static async Task<UpdaterRequest?> ReadAsync(string path, CancellationToken cancellationToken, bool enforceLinuxLayout = false)
     {
         if (!Path.IsPathFullyQualified(path)) throw new UpdaterProtocolException();
         var info = new FileInfo(path);
         if (!info.Exists) return null;
         if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length is <= 0 or > MaximumRequestBytes)
+            throw new UpdaterProtocolException();
+        if (enforceLinuxLayout && (!OperatingSystem.IsLinux()
+            || !LinuxFileMetadata.HasIdentity(path, 1000, 1000, UnixFileMode.UserRead | UnixFileMode.UserWrite)))
             throw new UpdaterProtocolException();
 
         await using var stream = new FileStream(path, new FileStreamOptions
@@ -100,8 +133,10 @@ internal static class UpdaterRequestReader
         }
         if (request is null
             || request.SchemaVersion != ProtocolVersion
-            || !Guid.TryParseExact(request.RequestId, "N", out _)
+            || !Guid.TryParseExact(request.RequestId, "N", out var requestGuid)
+            || !string.Equals(requestGuid.ToString("N"), request.RequestId, StringComparison.Ordinal)
             || request.Action is not ("CheckOnly" or "Apply")
+            || request.CreatedAtUtc.Offset != TimeSpan.Zero
             || request.CreatedAtUtc > DateTimeOffset.UtcNow.AddMinutes(2)
             || request.CreatedAtUtc < DateTimeOffset.UtcNow.AddMinutes(-10)
             || request.TargetDigest is not null && !IsDigest(request.TargetDigest))
@@ -110,6 +145,18 @@ internal static class UpdaterRequestReader
             || request.Action == "Apply" && request.TargetDigest is null)
             throw new UpdaterProtocolException();
         return request;
+    }
+
+    public static void DeleteConsumed(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Exists && info.LinkTarget is null && (info.Attributes & FileAttributes.ReparsePoint) == 0)
+                File.Delete(path);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static bool IsDigest(string value) =>

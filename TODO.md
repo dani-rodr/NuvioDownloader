@@ -19,7 +19,7 @@
 - [x] Validate a video stream with `ffprobe` before publishing; reject obvious non-media content types.
 - [x] Treat AIOStreams source-size metadata as an estimate; use actual HTTP Content-Length when available and reject truncated/oversized transfer bodies.
 - [x] Persist the managed-file registry and constrain delete-local to registered paths under `MEDIA_ROOT`, refusing symlink paths and changed file metadata.
-- [ ] Validate and release durable user-requested download recovery; after update/rollback, re-resolve the cached source and restart from byte zero (no byte-range continuation).
+- [ ] Validate and release durable user-requested download recovery; JSON remains the rollback-readable projection while recovery state is mirrored into SQLite and can repair a corrupt projection only from a consistent recorded copy. After update/rollback, re-resolve cached sources and restart from byte zero (no byte-range continuation).
 - [ ] Add focused tests for Nuvio response parsing/pagination, download size limits/cancellation, and redirect safety.
 - [x] Add a local run guide and smoke-test the Blazor page against the configured Nuvio account.
 - [x] Complete a manual movie download in the local test environment and verify the managed copy.
@@ -57,14 +57,19 @@
 - [x] Run `tests/test_web_authentication.py` in this WSL environment through Windows `python.exe` + `dotnet.exe`, with isolated Windows temporary state and explicitly forwarded synthetic environment.
 - [ ] Add synthetic performance measurements and Chrome browser checks; browser, responsive/accessibility, and query performance validation remain incomplete.
 - [x] Add a SQLite online-backup API and test restoring/integrity-checking an isolated backup. A production operator CLI/restore workflow remains out of scope.
-- [ ] Design and implement the rollback-compatible bridge before migrating settings, managed-file authority, or download recovery state from JSON. Preserve the helper's `app-settings.json` contract until an approved coordinated helper change.
+- [ ] Preserve rollback compatibility while bridging JSON application state into SQLite. Settings and managed-file registry bridges are implemented in this source branch; the helper's `app-settings.json` contract remains supported, while download recovery and remaining components are not cut over.
+- [ ] Finish the versioned SQLite application-settings store/projection bridge: SQLite row plus revisioned legacy JSON projection and rollback-era JSON re-import are implemented and tested; the previous deployed source version successfully opened the additive schema in an isolated test DB, but power-loss/restore cases and the other state components remain before any production cutover.
+- [ ] Complete and review the managed-file registry SQLite bridge: source branch now imports, validates and synchronizes `managed-movies.json` with SQLite and has focused managed-file safeguards tests; still verify crash/power-loss recovery and old-binary writes against copied production data before any deployment.
+- [ ] Complete and review the SQLite download-recovery bridge: source branch now mirrors the bounded queue to `DownloadRecovery` and restores a missing/corrupt JSON projection only when the import marker and row count agree; focused restart/corruption tests pass, but interruption and restore compatibility still need verification.
 
 ## Stable updater and remaining application state migration
 
-- [ ] Add a second `NuvioDownloader.Updater` executable with a strict versioned request protocol; the current project is scaffold/probe-only and is not deployable.
-- [ ] Port fixed-image update apply, idle drain, fresh post-restart acknowledgment, readiness, rollback, and interrupted-transaction recovery before changing the installed updater.
+- [ ] Complete a deployable `NuvioDownloader.Updater` executable with a strict versioned request protocol; the current branch has check/apply request handling and partial recovery, but is not wired to production services.
+- [ ] Publish and activate the C# updater as a versioned Linux self-contained artifact alongside container pushes; CI packaging and a checksum-verifying operator installer are staged and locally smoke-tested, but there is no trusted LXC download/bootstrap/service activation path yet.
+- [ ] Finish and prove fixed-image update apply, idle drain, fresh post-restart acknowledgment, readiness, rollback, and interrupted-transaction recovery; fake-runner tests now cover apply success, readiness rollback, pre-transaction cancellation, and healthy interrupted-transaction recovery, but production-layout integration and full helper parity remain incomplete.
+- [ ] Wire the Web request/UI to the transitional Python protocol and the eventual C# updater service without allowing a manual check to apply an image; prove systemd scheduling and recovery continue when Web is unavailable.
 - [ ] Move update policy/scheduling into the web application while keeping privileged Docker and rollback operations outside the web container.
-- [ ] Add verified, rollback-compatible SQLite stores/imports for nonsecret settings, managed-file registry, download recovery, bounded events, update operations, and opaque cache generation/fencing state.
+- [ ] Finish verified, rollback-compatible SQLite state migration. Settings, managed-file registry, and download recovery bridges now exist in source; bounded events, update operations, and opaque cache generation/fencing remain JSON-only or schema-only, and none of these bridges have passed production-copy crash/restore verification.
 - [ ] Add old-binary/restore compatibility tests and coordinated deployment runbook; do not cut over authoritative state until legacy rollback projections are proven.
 - [ ] After the rollback window, remove only superseded stores/helper code and expired artifacts; retain verified backups and the previous working image during the approved retention window.
 

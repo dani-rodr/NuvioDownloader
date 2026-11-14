@@ -11,6 +11,9 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
     private static readonly ValueConverter<DateTimeOffset?, long?> NullableUtcTicksConverter = new(
         value => value.HasValue ? value.Value.UtcTicks : null,
         value => value.HasValue ? new DateTimeOffset(value.Value, TimeSpan.Zero) : null);
+    private static readonly ValueConverter<DateTime, long> UtcDateTimeTicksConverter = new(
+        value => value.ToUniversalTime().Ticks,
+        value => new DateTime(value, DateTimeKind.Utc));
     internal DbSet<LibraryMovieRow> Movies => Set<LibraryMovieRow>();
     internal DbSet<LibraryCheckRow> Checks => Set<LibraryCheckRow>();
     internal DbSet<LibraryChangeRow> Changes => Set<LibraryChangeRow>();
@@ -18,6 +21,12 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
     internal DbSet<LibraryProfileRow> Profiles => Set<LibraryProfileRow>();
     internal DbSet<LibraryPreferenceRow> Preferences => Set<LibraryPreferenceRow>();
     internal DbSet<InitialSourceCheckRow> InitialSourceChecks => Set<InitialSourceCheckRow>();
+    internal DbSet<ApplicationSettingsRow> ApplicationSettings => Set<ApplicationSettingsRow>();
+    internal DbSet<ManagedMovieRegistryRow> ManagedMovieRegistry => Set<ManagedMovieRegistryRow>();
+    internal DbSet<DownloadRecoveryRow> DownloadRecovery => Set<DownloadRecoveryRow>();
+    internal DbSet<ApplicationEventRow> ApplicationEvents => Set<ApplicationEventRow>();
+    internal DbSet<UpdateOperationRow> UpdateOperations => Set<UpdateOperationRow>();
+    internal DbSet<LegacyStateImportRow> LegacyStateImports => Set<LegacyStateImportRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -93,6 +102,69 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.Property(check => check.SourceGeneration).HasMaxLength(128);
             entity.Property(check => check.Status).HasMaxLength(24).IsRequired();
             entity.Property(check => check.CheckedAt).HasConversion(UtcTicksConverter);
+        });
+        modelBuilder.Entity<ApplicationSettingsRow>(entity =>
+        {
+            entity.ToTable("ApplicationSettings");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).ValueGeneratedNever();
+            entity.Property(row => row.UpdateFrequency).HasMaxLength(32).IsRequired();
+        });
+        modelBuilder.Entity<ManagedMovieRegistryRow>(entity =>
+        {
+            entity.ToTable("ManagedMovieRegistry");
+            entity.HasKey(row => row.ContentId);
+            entity.Property(row => row.ContentId).HasMaxLength(512).UseCollation("NOCASE");
+            entity.Property(row => row.Title).HasMaxLength(2048).IsRequired();
+            entity.Property(row => row.FileName).HasMaxLength(512).IsRequired();
+            entity.Property(row => row.FullPath).HasMaxLength(4096).IsRequired();
+            entity.Property(row => row.DownloadedAt).HasConversion(UtcTicksConverter);
+            entity.Property(row => row.LastWriteTimeUtc).HasConversion(UtcDateTimeTicksConverter);
+            entity.Property(row => row.SortOrder).IsRequired();
+            entity.HasIndex(row => row.SortOrder);
+        });
+        modelBuilder.Entity<DownloadRecoveryRow>(entity =>
+        {
+            entity.ToTable("DownloadRecovery");
+            entity.HasKey(row => row.ContentId);
+            entity.Property(row => row.ContentId).HasMaxLength(512).UseCollation("NOCASE");
+            entity.Property(row => row.MovieId).HasMaxLength(512).IsRequired();
+            entity.Property(row => row.Title).HasMaxLength(2048).IsRequired();
+            entity.Property(row => row.ReleaseInfo).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.AddedAt).HasConversion(UtcTicksConverter);
+            entity.Property(row => row.StagingFileName).HasMaxLength(512);
+        });
+        modelBuilder.Entity<ApplicationEventRow>(entity =>
+        {
+            entity.ToTable("ApplicationEvents");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Severity).HasMaxLength(16).IsRequired();
+            entity.Property(row => row.Code).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.Message).HasMaxLength(2048).IsRequired();
+            entity.Property(row => row.ContentId).HasMaxLength(512);
+            entity.Property(row => row.MovieTitle).HasMaxLength(2048);
+            entity.Property(row => row.CorrelationId).HasMaxLength(128);
+            entity.Property(row => row.Timestamp).HasConversion(UtcTicksConverter);
+            entity.HasIndex(row => row.Timestamp);
+        });
+        modelBuilder.Entity<UpdateOperationRow>(entity =>
+        {
+            entity.ToTable("UpdateOperations");
+            entity.HasKey(row => row.RequestId);
+            entity.Property(row => row.RequestId).HasMaxLength(32);
+            entity.Property(row => row.Action).HasMaxLength(16).IsRequired();
+            entity.Property(row => row.TargetDigest).HasMaxLength(71);
+            entity.Property(row => row.Status).HasMaxLength(32).IsRequired();
+            entity.Property(row => row.CreatedAt).HasConversion(UtcTicksConverter);
+            entity.Property(row => row.UpdatedAt).HasConversion(UtcTicksConverter);
+        });
+        modelBuilder.Entity<LegacyStateImportRow>(entity =>
+        {
+            entity.ToTable("LegacyStateImports");
+            entity.HasKey(row => row.Component);
+            entity.Property(row => row.Component).HasMaxLength(32);
+            entity.Property(row => row.SourceSha256).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.ImportedAt).HasConversion(UtcTicksConverter);
         });
     }
 
@@ -177,4 +249,68 @@ internal sealed class InitialSourceCheckRow
     public string Status { get; set; } = string.Empty;
     public long? SizeBytes { get; set; }
     public DateTimeOffset CheckedAt { get; set; }
+}
+
+internal sealed class ApplicationSettingsRow
+{
+    public int Id { get; set; } = 1;
+    public int SchemaVersion { get; set; } = 1;
+    public bool AutomaticUpdatesEnabled { get; set; }
+    public string UpdateFrequency { get; set; } = "FifteenMinutes";
+    public long ProjectionRevision { get; set; }
+    public bool ProjectionDirty { get; set; }
+}
+
+internal sealed class ManagedMovieRegistryRow
+{
+    public string ContentId { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string FileName { get; set; } = string.Empty;
+    public string FullPath { get; set; } = string.Empty;
+    public long SizeBytes { get; set; }
+    public DateTimeOffset DownloadedAt { get; set; }
+    public DateTime LastWriteTimeUtc { get; set; }
+    public long SortOrder { get; set; }
+}
+
+internal sealed class DownloadRecoveryRow
+{
+    public string ContentId { get; set; } = string.Empty;
+    public string MovieId { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string ReleaseInfo { get; set; } = string.Empty;
+    public DateTimeOffset AddedAt { get; set; }
+    public string? StagingFileName { get; set; }
+    public long BytesReceived { get; set; }
+    public bool Cancelled { get; set; }
+}
+
+internal sealed class ApplicationEventRow
+{
+    public long Id { get; set; }
+    public DateTimeOffset Timestamp { get; set; }
+    public string Severity { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+    public string? ContentId { get; set; }
+    public string? MovieTitle { get; set; }
+    public string? CorrelationId { get; set; }
+}
+
+internal sealed class UpdateOperationRow
+{
+    public string RequestId { get; set; } = string.Empty;
+    public string Action { get; set; } = string.Empty;
+    public string? TargetDigest { get; set; }
+    public string Status { get; set; } = "Pending";
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+internal sealed class LegacyStateImportRow
+{
+    public string Component { get; set; } = string.Empty;
+    public string SourceSha256 { get; set; } = string.Empty;
+    public int ImportedRecords { get; set; }
+    public DateTimeOffset ImportedAt { get; set; }
 }

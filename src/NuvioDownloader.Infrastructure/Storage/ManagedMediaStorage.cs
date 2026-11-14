@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Options;
 using NuvioDownloader.Core.Abstractions;
@@ -9,15 +8,13 @@ using NuvioDownloader.Infrastructure.Configuration;
 
 namespace NuvioDownloader.Infrastructure.Storage;
 
-public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMaintenanceGate maintenanceGate) : IManagedMovieStorage
+public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMaintenanceGate maintenanceGate,
+    SqliteManagedMovieRegistry registryStore) : IManagedMovieStorage
 {
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private string MediaRoot => Path.GetFullPath(options.Value.MediaRoot);
-    private string StateRoot => Path.GetFullPath(options.Value.StateRoot);
     private string StagingRoot => Path.GetFullPath(options.Value.StagingRoot);
-    private string RegistryPath => Path.Combine(StateRoot, "managed-movies.json");
 
     public async Task<StorageSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
     {
@@ -207,29 +204,11 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
         }
     }
 
-    private async Task<List<ManagedMovieFile>> ReadRegistryAsync(CancellationToken cancellationToken)
-    {
-        if (!File.Exists(RegistryPath))
-        {
-            return [];
-        }
+    private async Task<List<ManagedMovieFile>> ReadRegistryAsync(CancellationToken cancellationToken) =>
+        (await registryStore.ReadAsync(cancellationToken)).ToList();
 
-        await using var stream = File.OpenRead(RegistryPath);
-        return await JsonSerializer.DeserializeAsync<List<ManagedMovieFile>>(stream, JsonOptions, cancellationToken)
-               ?? throw new InvalidDataException("The managed movie registry is invalid; refusing to modify files.");
-    }
-
-    private async Task WriteRegistryAsync(List<ManagedMovieFile> records, CancellationToken cancellationToken)
-    {
-        Directory.CreateDirectory(StateRoot);
-        var temp = RegistryPath + ".tmp";
-        await using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 16 * 1024, useAsync: true))
-        {
-            await JsonSerializer.SerializeAsync(stream, records, JsonOptions, cancellationToken);
-            await stream.FlushAsync(cancellationToken);
-        }
-        File.Move(temp, RegistryPath, overwrite: true);
-    }
+    private Task WriteRegistryAsync(List<ManagedMovieFile> records, CancellationToken cancellationToken) =>
+        registryStore.WriteAsync(records, cancellationToken);
 
     private void EnsureWithinMediaRoot(string path)
     {

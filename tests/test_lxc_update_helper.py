@@ -119,6 +119,22 @@ class UpdateHelperTests(unittest.TestCase):
         self.assertFalse(result.auto_update)
         self.assertFalse(result.valid)
 
+    def test_settings_accept_revisioned_sqlite_rollback_projection(self):
+        settings_path = self.root / "state" / "app-settings.json"
+        settings_path.write_text(json.dumps({
+            "schemaVersion": 1,
+            "automaticUpdatesEnabled": False,
+            "updateFrequency": 1,
+            "projectionRevision": 4,
+        }), encoding="utf-8")
+        settings_path.chmod(0o600)
+
+        result = self.helper._read_settings()
+
+        self.assertTrue(result.valid)
+        self.assertFalse(result.auto_update)
+        self.assertEqual(60, result.frequency_minutes)
+
     def test_non_object_settings_fail_closed_to_auto_update_off(self):
         (self.root / "state" / "app-settings.json").write_text("[]", encoding="utf-8")
 
@@ -233,6 +249,65 @@ class UpdateHelperTests(unittest.TestCase):
 
         self.assertEqual(request_id, self.helper._consume_check_request())
         self.assertFalse(request.exists())
+
+    def test_update_check_request_never_applies_even_when_auto_update_is_enabled(self):
+        self.write_settings(auto_update=True)
+        request_id = "c" * 32
+        request = self.write_update_request(request_id, "CheckOnly")
+
+        status = self.helper.run_once()
+
+        self.assertEqual("UpdateAvailable", status["status"])
+        self.assertEqual(request_id, status["requestId"])
+        self.assertEqual("sha-previous", self.read_env()["IMAGE_TAG"])
+        self.assertFalse((self.root / "control" / "maintenance" / "maintenance-request.json").exists())
+        self.assertFalse(request.exists())
+
+    def test_apply_request_requires_digest_to_match_latest_checked_image(self):
+        self.write_settings(auto_update=False)
+        request_id = "d" * 32
+        request = self.write_update_request(request_id, "Apply", "sha256:" + "f" * 64)
+        applied = []
+        self.helper._apply_update = lambda previous, digest, settings, state, request_id: applied.append(digest) or {"status": "Updated"}
+
+        status = self.helper.run_once()
+
+        self.assertEqual("UpdateAvailable", status["status"])
+        self.assertEqual([], applied)
+        self.assertTrue(request.exists() is False)
+
+    def test_apply_request_uses_digest_pinned_image_even_with_automatic_updates_off(self):
+        self.write_settings(auto_update=False)
+        request_id = "e" * 32
+        request = self.write_update_request(request_id, "Apply", "sha256:" + "a" * 64)
+        applied = []
+        self.helper._apply_update = lambda previous, digest, settings, state, request_id: applied.append((previous, digest)) or {"status": "Updated"}
+
+        status = self.helper.run_once()
+
+        self.assertEqual("Updated", status["status"])
+        self.assertEqual([("latest@sha256:" + "b" * 64, "sha256:" + "a" * 64)], applied)
+        self.assertFalse(request.exists())
+
+    def test_manual_force_check_never_applies_when_automatic_updates_are_on(self):
+        self.write_settings(auto_update=True)
+        status = self.helper.run_once(force_check=True)
+
+        self.assertEqual("UpdateAvailable", status["status"])
+        self.assertEqual("sha-previous", self.read_env()["IMAGE_TAG"])
+        self.assertFalse((self.root / "control" / "maintenance" / "maintenance-request.json").exists())
+
+    def write_update_request(self, request_id, action, target_digest=None):
+        path = self.root / "control" / "inbox" / "update-operation.json"
+        path.write_text(json.dumps({
+            "schemaVersion": 1,
+            "requestId": request_id,
+            "action": action,
+            "createdAtUtc": self.helper.clock().isoformat(),
+            "targetDigest": target_digest,
+        }), encoding="utf-8")
+        path.chmod(0o600)
+        return path
 
     def test_idle_ack_requires_timestamp_after_container_restart(self):
         request_id = "a" * 32
