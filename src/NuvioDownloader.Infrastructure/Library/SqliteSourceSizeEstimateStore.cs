@@ -109,6 +109,85 @@ public sealed class SqliteSourceSizeEstimateStore(
         await transaction.CommitAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyDictionary<string, InitialSourceCheck>> GetInitialChecksAsync(
+        IReadOnlyCollection<string> contentIds,
+        SourceEstimateContext scope,
+        CancellationToken cancellationToken = default)
+    {
+        var result = new Dictionary<string, InitialSourceCheck>(StringComparer.OrdinalIgnoreCase);
+        if (!IsCurrent(scope)) return result;
+        var distinctIds = contentIds.Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        for (var offset = 0; offset < distinctIds.Length; offset += 500)
+        {
+            var batch = distinctIds.Skip(offset).Take(500).ToArray();
+            var rows = await db.InitialSourceChecks.AsNoTracking().Where(check =>
+                batch.Contains(check.ContentId)
+                && check.ProfileGeneration == scope.ProfileGeneration
+                && check.SourceGeneration == scope.SourceGeneration
+                && check.PolicyVersion == PolicyVersion).ToArrayAsync(cancellationToken);
+            foreach (var row in rows)
+            {
+                if (!Enum.TryParse<InitialSourceCheckStatus>(row.Status, out var status)
+                    || !Enum.IsDefined(status)
+                    || !IsValidInitialResult(status, row.SizeBytes))
+                {
+                    continue;
+                }
+                result[row.ContentId] = new InitialSourceCheck(row.ContentId, status, row.SizeBytes, row.CheckedAt);
+            }
+        }
+        return IsCurrent(scope) ? result : new Dictionary<string, InitialSourceCheck>(StringComparer.OrdinalIgnoreCase);
+    }
+
+    public async Task SaveInitialCheckAsync(InitialSourceCheck check, SourceEstimateContext scope, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(check.ContentId) || check.ContentId.Length > 512
+            || !Enum.IsDefined(check.Status) || !IsValidInitialResult(check.Status, check.SizeBytes)
+            || check.CheckedAt > Clock.GetUtcNow().AddMinutes(2))
+        {
+            throw new InvalidOperationException("The initial source-check result is invalid.");
+        }
+        if (!IsCurrent(scope)) return;
+
+        await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var status = check.Status.ToString();
+        var checkedAt = check.CheckedAt.UtcTicks;
+        var size = check.SizeBytes;
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO InitialSourceChecks(ContentId, ProfileGeneration, SourceGeneration, PolicyVersion, Status, SizeBytes, CheckedAt)
+            VALUES ({check.ContentId}, {scope.ProfileGeneration}, {scope.SourceGeneration}, {PolicyVersion}, {status}, {size}, {checkedAt})
+            ON CONFLICT(ContentId, ProfileGeneration, SourceGeneration, PolicyVersion)
+            DO UPDATE SET Status = excluded.Status, SizeBytes = excluded.SizeBytes, CheckedAt = excluded.CheckedAt
+            """, cancellationToken);
+        if (!IsCurrent(scope))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return;
+        }
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task ClearInitialCheckAsync(string contentId, SourceEstimateContext scope, CancellationToken cancellationToken = default)
+    {
+        if (!IsCurrent(scope)) return;
+        await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        await db.InitialSourceChecks.Where(check => check.ContentId == contentId
+            && check.ProfileGeneration == scope.ProfileGeneration
+            && check.SourceGeneration == scope.SourceGeneration
+            && check.PolicyVersion == PolicyVersion).ExecuteDeleteAsync(cancellationToken);
+    }
+
+    private bool IsValidInitialResult(InitialSourceCheckStatus status, long? sizeBytes) => status switch
+    {
+        InitialSourceCheckStatus.Available => sizeBytes is > 0 && sizeBytes <= mediaOptions.Value.MaximumDownloadBytes,
+        InitialSourceCheckStatus.Checking or InitialSourceCheckStatus.SizeUnavailable
+            or InitialSourceCheckStatus.NoSources or InitialSourceCheckStatus.Failed => sizeBytes is null,
+        _ => false
+    };
+
     private bool IsValid(SourceSizeEstimateRow row)
     {
         var duration = row.ExpiresAt - row.CheckedAt;

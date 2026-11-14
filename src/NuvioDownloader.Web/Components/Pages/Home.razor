@@ -135,6 +135,10 @@
     {
         <div class="batch-result" role="status"><p>@_batchMessage</p>@if (_batchErrors.Count > 0){<ul class="small mt-2 mb-0">@foreach(var item in _batchErrors){<li>@item</li>}</ul>}</div>
     }
+    @if (InitialEstimateProgress is { } estimateProgress)
+    {
+        <p class="muted small" role="status">Checking estimated download sizes in the background: @estimateProgress.Completed of @estimateProgress.Total complete. Two movies are checked at a time; these checks do not download media.</p>
+    }
 
     @if (_loading && _movies.Count == 0)
     {
@@ -212,21 +216,41 @@
                         {
                             <span class="muted small">Checking source…</span>
                         }
+                        else if (_initialSizeChecks.TryGetValue(item.Movie.ContentId, out var initialCheck)
+                            && initialCheck.Status == InitialSourceCheckStatus.Checking)
+                        {
+                            <span class="muted small">Checking source…</span>
+                        }
                         else if (_previews.TryGetValue(item.Movie.ContentId, out var preview))
                         {
                             @if (preview.Status == MovieSourcePreviewStatus.Available)
                             {
-                                <strong>@(preview.EstimatedSizeBytes is long size && size >= 0 ? FormatBytes(size) : "Unknown")</strong>
-                                <span class="muted small">@(IsPreviewExpired(item.Movie.ContentId) ? "Estimate expired · check again" : "Estimated")</span>
+                                @if (preview.EstimatedSizeBytes is long size && size > 0)
+                                {
+                                    <strong>@FormatBytes(size)</strong>
+                                    <span class="muted small">@(IsPreviewExpired(item.Movie.ContentId) ? "Estimate expired · check again" : $"Estimated · checked {preview.CheckedAt?.ToLocalTime().ToString("g")}")</span>
+                                }
+                                else
+                                {
+                                    <span class="muted small">Size unavailable</span>
+                                    @if (IsPreviewExpired(item.Movie.ContentId))
+                                    {
+                                        <span class="muted small"> · estimate expired; retry manually</span>
+                                    }
+                                }
                             }
                             else
                             {
                                 <span class="muted small">@(preview.Status == MovieSourcePreviewStatus.NoSources ? "No usable source" : "Search failed")</span>
+                                @if (IsPreviewExpired(item.Movie.ContentId))
+                                {
+                                    <span class="muted small"> · retry manually</span>
+                                }
                             }
                         }
                         else
                         {
-                            <span class="muted small">Not checked</span>
+                            <span class="muted small">Waiting for size check…</span>
                         }
                     </div>
                     }
@@ -278,7 +302,10 @@
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<string, MovieSourcePreview> _previews = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DateTimeOffset> _previewCheckedAt = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, InitialSourceCheck> _initialSizeChecks = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _previewing = new(StringComparer.OrdinalIgnoreCase);
+    private SourceEstimateContext? _previewContext;
+    private DateTimeOffset _nextInitialEstimateRefresh;
     private readonly HashSet<string> _selectedIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _showBulkDelete;
     private bool _batchRunning;
@@ -312,6 +339,18 @@
         : StorageProjectionCalculator.Calculate(_storage.TotalBytes, _storage.AvailableBytes, QueuedDemand(), SelectedDemand(), _storage.StagingSharesMediaFilesystem);
     private int _projectionQueuedUnknown => Projection.UnknownQueuedCount;
     private int _projectionSelectedUnknown => Projection.UnknownSelectedCount;
+    private (int Completed, int Total)? InitialEstimateProgress
+    {
+        get
+        {
+            var total = _movies.Count(item => item.IsSaved);
+            if (total == 0) return null;
+            var completed = _movies.Count(item => item.IsSaved
+                && _initialSizeChecks.TryGetValue(item.Movie.ContentId, out var check)
+                && check.Status != InitialSourceCheckStatus.Checking);
+            return completed == total ? null : (completed, total);
+        }
+    }
 
     private IEnumerable<ProjectionDemand> QueuedDemand() => _jobs
         .Where(job => BulkMovieEligibility.IsActive(job.Status))
@@ -381,19 +420,49 @@
     private async Task LoadCachedEstimatesAsync(CancellationToken cancellationToken)
     {
         var savedIds = _movies.Where(item => item.IsSaved).Select(item => item.Movie.ContentId).ToArray();
+        var context = SizeEstimates.CaptureContext();
+        if (_previewContext != context)
+        {
+            _previews.Clear();
+            _previewCheckedAt.Clear();
+            _initialSizeChecks.Clear();
+            _previewContext = context;
+        }
         var cached = await SizeEstimates.GetFreshBatchAsync(savedIds, cancellationToken);
         foreach (var (contentId, estimate) in cached)
         {
-            if (_previews.ContainsKey(contentId)) continue;
-            _previews[contentId] = new MovieSourcePreview(
-                estimate.HasUsableSource ? MovieSourcePreviewStatus.Available : MovieSourcePreviewStatus.NoSources,
-                null,
-                estimate.HasUsableSource ? "A recent source estimate is available." : "No usable source was found recently.",
-                estimate.SizeBytes,
-                estimate.CheckedAt,
-                estimate.ExpiresAt);
-            _previewCheckedAt[contentId] = estimate.CheckedAt;
+            if (!_previewCheckedAt.TryGetValue(contentId, out var oldCheckedAt) || estimate.CheckedAt >= oldCheckedAt)
+            {
+                _previews[contentId] = new MovieSourcePreview(
+                    estimate.HasUsableSource ? MovieSourcePreviewStatus.Available : MovieSourcePreviewStatus.NoSources,
+                    null,
+                    estimate.HasUsableSource ? "A recent source estimate is available." : "No usable source was found recently.",
+                    estimate.SizeBytes,
+                    estimate.CheckedAt,
+                    estimate.ExpiresAt);
+                _previewCheckedAt[contentId] = estimate.CheckedAt;
+            }
         }
+        var checks = await SizeEstimates.GetInitialChecksAsync(savedIds, context, cancellationToken);
+        foreach (var (contentId, check) in checks)
+        {
+            _initialSizeChecks[contentId] = check;
+            if (_previewing.Contains(contentId)
+                || (_previewCheckedAt.TryGetValue(contentId, out var oldCheckedAt) && oldCheckedAt > check.CheckedAt)) continue;
+
+            var status = check.Status switch
+            {
+                InitialSourceCheckStatus.Available or InitialSourceCheckStatus.SizeUnavailable => MovieSourcePreviewStatus.Available,
+                InitialSourceCheckStatus.NoSources => MovieSourcePreviewStatus.NoSources,
+                _ => MovieSourcePreviewStatus.Failed
+            };
+            _previews[contentId] = new MovieSourcePreview(status, null, check.Status.ToString(), check.SizeBytes, check.CheckedAt,
+                check.Status is InitialSourceCheckStatus.Available or InitialSourceCheckStatus.NoSources
+                    ? check.CheckedAt.AddMinutes(5)
+                    : null);
+            _previewCheckedAt[contentId] = check.CheckedAt;
+        }
+        _nextInitialEstimateRefresh = DateTimeOffset.UtcNow.AddSeconds(10);
     }
 
     private async Task CheckNowAsync()
@@ -545,9 +614,9 @@
     }
 
     private async Task CheckSourceAsync(SavedMovie movie)
-        => await CheckSourceAsync(movie, _lifetime.Token);
+        => await CheckSourceAsync(movie, _lifetime.Token, forceRefresh: true);
 
-    private async Task CheckSourceAsync(SavedMovie movie, CancellationToken cancellationToken)
+    private async Task CheckSourceAsync(SavedMovie movie, CancellationToken cancellationToken, bool forceRefresh)
     {
         if (!_previewing.Add(movie.ContentId))
         {
@@ -556,15 +625,26 @@
 
         try
         {
-            _previews[movie.ContentId] = await SourcePreviews.GetAsync(movie, cancellationToken);
-            if (_previews[movie.ContentId].CheckedAt is { } checkedAt)
+            var context = SizeEstimates.CaptureContext();
+            var preview = forceRefresh
+                ? await SourcePreviews.RefreshAsync(movie, cancellationToken)
+                : await SourcePreviews.GetAsync(movie, cancellationToken);
+            if (!SizeEstimates.IsCurrent(context)) return;
+            var checkedAt = preview.CheckedAt ?? DateTimeOffset.UtcNow;
+            preview = preview with { CheckedAt = checkedAt };
+            _previews[movie.ContentId] = preview;
+            _previewCheckedAt[movie.ContentId] = checkedAt;
+            var status = preview.Status switch
             {
-                _previewCheckedAt[movie.ContentId] = checkedAt;
-            }
-            else
-            {
-                _previewCheckedAt.Remove(movie.ContentId);
-            }
+                MovieSourcePreviewStatus.Available when preview.EstimatedSizeBytes is > 0 => InitialSourceCheckStatus.Available,
+                MovieSourcePreviewStatus.Available => InitialSourceCheckStatus.SizeUnavailable,
+                MovieSourcePreviewStatus.NoSources => InitialSourceCheckStatus.NoSources,
+                _ => InitialSourceCheckStatus.Failed
+            };
+            var check = new InitialSourceCheck(movie.ContentId, status,
+                status == InitialSourceCheckStatus.Available ? preview.EstimatedSizeBytes : null, checkedAt);
+            await SizeEstimates.SaveInitialCheckAsync(check, context, cancellationToken);
+            _initialSizeChecks[movie.ContentId] = check;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -596,7 +676,7 @@
             foreach (var movie in targets)
             {
                 _sizeBatchCancellation.Token.ThrowIfCancellationRequested();
-                await CheckSourceAsync(movie, _sizeBatchCancellation.Token);
+                await CheckSourceAsync(movie, _sizeBatchCancellation.Token, forceRefresh: false);
                 _sizeBatchCancellation.Token.ThrowIfCancellationRequested();
                 completed++;
                 await InvokeAsync(StateHasChanged);
@@ -619,7 +699,7 @@
 
     private bool IsPreviewExpired(string contentId) =>
         !_previewCheckedAt.TryGetValue(contentId, out var checkedAt)
-        || DateTimeOffset.UtcNow - checkedAt > TimeSpan.FromMinutes(5);
+        || checkedAt.AddMinutes(5) <= DateTimeOffset.UtcNow;
 
     private async Task CancelAsync(string contentId)
     {
@@ -663,6 +743,11 @@
                     _jobs = Downloads.GetJobs();
                     StateHasChanged();
                 });
+                if (DateTimeOffset.UtcNow >= _nextInitialEstimateRefresh)
+                {
+                    await LoadCachedEstimatesAsync(cancellationToken);
+                    await InvokeAsync(StateHasChanged);
+                }
                 await RefreshLocalStateAsync(cancellationToken);
             }
         }

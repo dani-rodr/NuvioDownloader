@@ -130,6 +130,24 @@ public sealed class SqliteLibrarySnapshotStoreTests
     }
 
     [Fact]
+    public async Task InitialSourceChecks_PersistTerminalStatesBeyondEstimateExpiryAndAreContextScoped()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 15, 12, 0, 0, TimeSpan.Zero));
+        var store = new SqliteSourceSizeEstimateStore(database.Factory, database.Generations, Options.Create(new MediaOptions()), clock);
+        var context = store.CaptureContext();
+        var check = new InitialSourceCheck("tt-initial", InitialSourceCheckStatus.Available, 2048, clock.GetUtcNow());
+
+        await store.SaveInitialCheckAsync(check, context);
+        clock.Advance(TimeSpan.FromDays(10));
+
+        var restored = await store.GetInitialChecksAsync(["tt-initial"], context);
+        Assert.Equal(check, restored["tt-initial"]);
+        database.Generations.Rotate(library: false, sources: true);
+        Assert.Empty(await store.GetInitialChecksAsync(["tt-initial"], store.CaptureContext()));
+    }
+
+    [Fact]
     public async Task Initializer_RejectsNewerDatabaseSchemaWithoutRecreatingIt()
     {
         var directory = Path.Combine(Path.GetTempPath(), "nuvio-sqlite-version-test-" + Guid.NewGuid().ToString("N"));
@@ -239,6 +257,43 @@ public sealed class SqliteLibrarySnapshotStoreTests
         }
         finally
         {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Initializer_MigratesExistingVersionTwoDatabaseToInitialSourceChecks()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "nuvio-sqlite-v2-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(directory, "nuvio.db"), Pooling = false
+            }.ToString();
+            var generations = new CacheGenerationStore(directory, "profile-v2", "sources-v2");
+            var options = new DbContextOptionsBuilder<LibraryDbContext>().UseSqlite(connectionString).Options;
+            var factory = new TestContextFactory(options, generations);
+            await using (var db = await factory.CreateDbContextAsync())
+            {
+                await db.Database.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>()
+                    .MigrateAsync("20261115000200_DurableLibraryProfileState");
+            }
+
+            var initializer = new LibraryDatabaseInitializer(factory, Options.Create(new LibraryCheckOptions()), NullLogger<LibraryDatabaseInitializer>.Instance);
+            await initializer.StartAsync(CancellationToken.None);
+            await using var verify = new Microsoft.Data.Sqlite.SqliteConnection(connectionString);
+            await verify.OpenAsync();
+            await using var command = verify.CreateCommand();
+            command.CommandText = "PRAGMA user_version;";
+            Assert.Equal(2L, (long)(await command.ExecuteScalarAsync())!);
+            command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'InitialSourceChecks';";
+            Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             Directory.Delete(directory, recursive: true);
         }
     }

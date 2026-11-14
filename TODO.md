@@ -51,7 +51,7 @@
 - [x] Render cached Nuvio movies and locally managed movies without a remote request on page navigation; keep removed local files accessible.
 - [x] Enforce saved membership from the current complete local snapshot at queue admission and serialize admission against snapshot commits; recovery of already persisted user-requested jobs remains separate.
 - [x] Add startup/15-minute configurable/manual library checking, coalescing, bounded retry backoff, atomic successful snapshots, first-run baseline, and retained add/remove history.
-- [x] Persist five-minute source-size summaries only on explicit source checks; add explicit selected-size checks and generation-scoped invalidation. Never persist stream candidates, URLs, credentials, or headers.
+- [x] Persist five-minute source-size summaries and context-scoped terminal initial-check status; scan saved movies with at most two concurrent source searches, check new membership once, and keep retries user-triggered. Add explicit selected-size checks and generation-scoped invalidation. Never persist stream candidates, URLs, credentials, or headers.
 - [ ] Complete migration-security review for unsupported/unknown schema adoption, corruption/read-only behavior, readiness reporting, bounded history, and responsive Changes UI.
 - [x] Run `tests/test_web_authentication.py` in this WSL environment through Windows `python.exe` + `dotnet.exe`, with isolated Windows temporary state and explicitly forwarded synthetic environment.
 - [ ] Add synthetic performance measurements and Chrome browser checks; browser, responsive/accessibility, and query performance validation remain incomplete.

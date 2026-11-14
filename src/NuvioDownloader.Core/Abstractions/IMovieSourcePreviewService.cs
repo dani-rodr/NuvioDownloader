@@ -6,6 +6,7 @@ namespace NuvioDownloader.Core.Abstractions;
 public interface IMovieSourcePreviewService
 {
     Task<MovieSourcePreview> GetAsync(SavedMovie movie, CancellationToken cancellationToken = default);
+    Task<MovieSourcePreview> RefreshAsync(SavedMovie movie, CancellationToken cancellationToken = default) => GetAsync(movie, cancellationToken);
 }
 
 public sealed record MovieSourcePreview(

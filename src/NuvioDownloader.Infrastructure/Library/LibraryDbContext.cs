@@ -17,6 +17,7 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
     internal DbSet<SourceSizeEstimateRow> Estimates => Set<SourceSizeEstimateRow>();
     internal DbSet<LibraryProfileRow> Profiles => Set<LibraryProfileRow>();
     internal DbSet<LibraryPreferenceRow> Preferences => Set<LibraryPreferenceRow>();
+    internal DbSet<InitialSourceCheckRow> InitialSourceChecks => Set<InitialSourceCheckRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -82,6 +83,16 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.ToTable("CachePreferences");
             entity.HasKey(preference => preference.Id);
             entity.Property(preference => preference.Id).ValueGeneratedNever();
+        });
+        modelBuilder.Entity<InitialSourceCheckRow>(entity =>
+        {
+            entity.ToTable("InitialSourceChecks");
+            entity.HasKey(check => new { check.ContentId, check.ProfileGeneration, check.SourceGeneration, check.PolicyVersion });
+            entity.Property(check => check.ContentId).HasMaxLength(512).UseCollation("NOCASE");
+            entity.Property(check => check.ProfileGeneration).HasMaxLength(128);
+            entity.Property(check => check.SourceGeneration).HasMaxLength(128);
+            entity.Property(check => check.Status).HasMaxLength(24).IsRequired();
+            entity.Property(check => check.CheckedAt).HasConversion(UtcTicksConverter);
         });
     }
 
@@ -155,4 +166,15 @@ internal sealed class SourceSizeEstimateRow
     public long? SizeBytes { get; set; }
     public DateTimeOffset CheckedAt { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
+}
+
+internal sealed class InitialSourceCheckRow
+{
+    public string ContentId { get; set; } = string.Empty;
+    public string ProfileGeneration { get; set; } = "default";
+    public string SourceGeneration { get; set; } = "default";
+    public int PolicyVersion { get; set; }
+    public string Status { get; set; } = string.Empty;
+    public long? SizeBytes { get; set; }
+    public DateTimeOffset CheckedAt { get; set; }
 }

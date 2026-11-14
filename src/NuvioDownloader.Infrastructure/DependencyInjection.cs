@@ -119,6 +119,8 @@ public static class DependencyInjection
         services.AddHostedService<LibraryDatabaseInitializer>();
         services.AddHostedService<CredentialCacheAcknowledgmentWorker>();
         services.AddHostedService<LibraryCheckWorker>();
+        services.AddSingleton<InitialSourceEstimateScanner>();
+        services.AddHostedService<InitialSourceEstimateWorker>();
         services.AddSingleton<DownloadCoordinator>();
         services.AddSingleton<IDownloadCoordinator>(provider => provider.GetRequiredService<DownloadCoordinator>());
         services.AddHostedService(provider => provider.GetRequiredService<DownloadCoordinator>());

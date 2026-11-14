@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 using NuvioDownloader.Core.Abstractions;
 using NuvioDownloader.Core.Movies;
 using NuvioDownloader.Infrastructure.Configuration;
+using NuvioDownloader.Infrastructure.Maintenance;
 
 namespace NuvioDownloader.Infrastructure.Sources;
 
@@ -18,17 +19,23 @@ public sealed class MovieSourcePreviewService(
     private readonly SemaphoreSlim _searchSlots = new(2, 2);
     private TimeProvider Clock => timeProvider ?? TimeProvider.System;
 
-    public async Task<MovieSourcePreview> GetAsync(SavedMovie movie, CancellationToken cancellationToken = default)
+    public Task<MovieSourcePreview> GetAsync(SavedMovie movie, CancellationToken cancellationToken = default) =>
+        GetCoreAsync(movie, forceRefresh: false, cancellationToken);
+
+    public Task<MovieSourcePreview> RefreshAsync(SavedMovie movie, CancellationToken cancellationToken = default) =>
+        GetCoreAsync(movie, forceRefresh: true, cancellationToken);
+
+    private async Task<MovieSourcePreview> GetCoreAsync(SavedMovie movie, bool forceRefresh, CancellationToken cancellationToken)
     {
         var context = estimates.CaptureContext();
         var cacheKey = CacheKey(movie.ContentId, context);
-        if (_cache.TryGetValue(cacheKey, out var inMemory)
+        if (!forceRefresh && _cache.TryGetValue(cacheKey, out var inMemory)
             && inMemory.ExpiresAt > Clock.GetUtcNow())
         {
             return await AwaitCurrentAsync(inMemory, cacheKey, context, cancellationToken);
         }
 
-        var persisted = await estimates.GetFreshAsync(movie.ContentId, context, cancellationToken);
+        var persisted = forceRefresh ? null : await estimates.GetFreshAsync(movie.ContentId, context, cancellationToken);
         if (persisted is not null)
         {
             return new MovieSourcePreview(
@@ -43,7 +50,8 @@ public sealed class MovieSourcePreviewService(
         while (true)
         {
             if (!estimates.IsCurrent(context)) return ContextChangedPreview();
-            if (_cache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > Clock.GetUtcNow())
+            if (_cache.TryGetValue(cacheKey, out var cached)
+                && (cached.ExpiresAt > Clock.GetUtcNow() && !forceRefresh || cached.ExpiresAt == DateTimeOffset.MaxValue))
             {
                 return await AwaitCurrentAsync(cached, cacheKey, context, cancellationToken);
             }
@@ -51,7 +59,7 @@ public sealed class MovieSourcePreviewService(
             var pending = new CacheEntry(DateTimeOffset.MaxValue, new Lazy<Task<MovieSourcePreview>>(
                 () => SearchAsync(movie, context), LazyThreadSafetyMode.ExecutionAndPublication));
             var entry = _cache.AddOrUpdate(cacheKey, pending, (_, existing) =>
-                existing.ExpiresAt <= Clock.GetUtcNow() ? pending : existing);
+                forceRefresh || existing.ExpiresAt <= Clock.GetUtcNow() ? pending : existing);
 
             try
             {
@@ -131,6 +139,10 @@ public sealed class MovieSourcePreviewService(
                 movie.ContentId, candidate.SizeBytes, true, checkedAt, checkedAt.Add(CacheDuration)), context);
             if (!estimates.IsCurrent(context)) return ContextChangedPreview();
             return new MovieSourcePreview(MovieSourcePreviewStatus.Available, candidate, "Eligible source found.", candidate.SizeBytes, checkedAt, checkedAt.Add(CacheDuration));
+        }
+        catch (MaintenanceInProgressException)
+        {
+            throw;
         }
         catch (OperationCanceledException)
         {

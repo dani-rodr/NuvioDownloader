@@ -73,6 +73,23 @@ public sealed class MovieSourcePreviewServiceTests
         Assert.Equal(0, restartedResolver.CallCount);
     }
 
+    [Fact]
+    public async Task RefreshAsync_BypassesFreshPersistedNoSourceEstimateForManualRetry()
+    {
+        var estimates = new FakeEstimateStore();
+        var noSources = new CountingResolver(new SourceSearchResult([], 0));
+        var movie = CreateMovie();
+        Assert.Equal(MovieSourcePreviewStatus.NoSources, (await CreateService(noSources, estimates).GetAsync(movie)).Status);
+
+        var resolver = new CountingResolver(new SourceSearchResult(
+            [new DownloadCandidate(new Uri("https://media.example/movie.mkv"), "movie.mkv", "cached", 1234, true, false, new Dictionary<string, string>())],
+            0));
+        var refreshed = await CreateService(resolver, estimates).RefreshAsync(movie);
+
+        Assert.Equal(MovieSourcePreviewStatus.Available, refreshed.Status);
+        Assert.Equal(1, resolver.CallCount);
+    }
+
     private static MovieSourcePreviewService CreateService(IMovieSourceResolver resolver) =>
         CreateService(resolver, new FakeEstimateStore());
 
@@ -97,6 +114,7 @@ public sealed class MovieSourcePreviewServiceTests
     private sealed class FakeEstimateStore : ISourceSizeEstimateStore
     {
         private readonly Dictionary<string, SourceSizeEstimate> _estimates = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, InitialSourceCheck> _initialChecks = new(StringComparer.OrdinalIgnoreCase);
         private SourceEstimateContext _context = new("profile-a", "sources-a");
 
         public SourceEstimateContext CaptureContext() => _context;
@@ -114,6 +132,25 @@ public sealed class MovieSourcePreviewServiceTests
         public Task SaveAsync(SourceSizeEstimate estimate, SourceEstimateContext context, CancellationToken cancellationToken = default)
         {
             if (IsCurrent(context)) _estimates[estimate.ContentId] = estimate;
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyDictionary<string, InitialSourceCheck>> GetInitialChecksAsync(
+            IReadOnlyCollection<string> contentIds, SourceEstimateContext context, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyDictionary<string, InitialSourceCheck>>(IsCurrent(context)
+                ? _initialChecks.Where(pair => contentIds.Contains(pair.Key, StringComparer.OrdinalIgnoreCase))
+                    .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, InitialSourceCheck>(StringComparer.OrdinalIgnoreCase));
+
+        public Task SaveInitialCheckAsync(InitialSourceCheck check, SourceEstimateContext context, CancellationToken cancellationToken = default)
+        {
+            if (IsCurrent(context)) _initialChecks[check.ContentId] = check;
+            return Task.CompletedTask;
+        }
+
+        public Task ClearInitialCheckAsync(string contentId, SourceEstimateContext context, CancellationToken cancellationToken = default)
+        {
+            if (IsCurrent(context)) _initialChecks.Remove(contentId);
             return Task.CompletedTask;
         }
 
