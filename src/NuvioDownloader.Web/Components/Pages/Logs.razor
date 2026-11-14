@@ -1,5 +1,6 @@
 @page "/logs"
 @rendermode InteractiveServer
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
 @inject NuvioDownloader.Core.Logging.IApplicationEventLog EventLog
 
 <PageTitle>Logs</PageTitle>

@@ -74,6 +74,9 @@ jobs:
       - name: Test the LXC updater helper
         run: python3 -m unittest tests/test_lxc_update_helper.py
 
+      - name: Test application authentication endpoints
+        run: python3 -m unittest tests/test_web_authentication.py
+
       - name: Check updater installer shell syntax
         run: sh -n ops/lxc/install-update-helper.sh ops/lxc/provision-ghcr-read-credential.sh
 

@@ -5,9 +5,11 @@ using NuvioDownloader.Infrastructure;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -26,10 +28,12 @@ builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 builder.Services.AddCascadingAuthenticationState();
+builder.Services.AddScoped<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider, CookieRevalidatingAuthenticationStateProvider>();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
     .AddCookie(options =>
     {
-        options.Cookie.Name = "NuvioDownloader.Admin";
+        options.Cookie.Name = "NuvioDownloader.Admin.v2";
+        options.Cookie.Path = "/";
         options.Cookie.HttpOnly = true;
         options.Cookie.IsEssential = true;
         options.Cookie.SameSite = SameSiteMode.Strict;
@@ -39,7 +43,15 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.LoginPath = "/admin/login";
         options.AccessDeniedPath = "/admin/login";
     });
-builder.Services.AddAuthorization();
+var administratorPolicy = new AuthorizationPolicyBuilder()
+    .RequireAuthenticatedUser()
+    .RequireRole("Administrator")
+    .Build();
+builder.Services.AddAuthorization(options =>
+{
+    options.DefaultPolicy = administratorPolicy;
+    options.FallbackPolicy = administratorPolicy;
+});
 builder.Services.AddAntiforgery();
 var trustedProxyAddresses = ParseTrustedProxyAddresses(builder.Configuration["TRUSTED_PROXY_IPS"]);
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
@@ -55,6 +67,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 });
 builder.Services.AddRateLimiter(options =>
 {
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.AddFixedWindowLimiter("admin-login", limiter =>
     {
         limiter.PermitLimit = 5;
@@ -78,7 +91,7 @@ app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapGet("/health/live", () => Results.Ok(new { status = "Healthy" }));
+app.MapGet("/health/live", () => Results.Ok(new { status = "Healthy" })).AllowAnonymous();
 app.MapGet("/health/ready", async (IManagedMovieStorage storage, CancellationToken cancellationToken) =>
 {
     try
@@ -94,18 +107,20 @@ app.MapGet("/health/ready", async (IManagedMovieStorage storage, CancellationTok
     {
         return Results.Json(new { status = "StorageUnavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
     }
-});
+}).AllowAnonymous();
 
 app.MapGet("/admin/login", (HttpContext context, IAntiforgery antiforgery) =>
 {
+    context.Response.Headers.CacheControl = "no-store";
     if (!context.Request.IsHttps)
     {
         return Results.StatusCode(StatusCodes.Status426UpgradeRequired);
     }
 
-    context.Response.Headers.CacheControl = "no-store";
+    var returnUrl = AdminLoginSecurity.GetSafeReturnUrl(context.Request.Query["ReturnUrl"].ToString());
     var tokens = antiforgery.GetAndStoreTokens(context);
     var encodedToken = HtmlEncoder.Default.Encode(tokens.RequestToken ?? string.Empty);
+    var encodedReturnUrl = HtmlEncoder.Default.Encode(returnUrl);
     const string error = "<p role=\"alert\">Sign-in failed. Check the configured credentials and try again.</p>";
     var errorMessage = context.Request.Query.ContainsKey("invalid") ? error : string.Empty;
     var html = $"""
@@ -113,12 +128,13 @@ app.MapGet("/admin/login", (HttpContext context, IAntiforgery antiforgery) =>
         <title>Administrator sign-in</title><body><main><h1>Administrator sign-in</h1>{errorMessage}
         <form method="post" action="/admin/login">
         <input type="hidden" name="__RequestVerificationToken" value="{encodedToken}">
+        <input type="hidden" name="returnUrl" value="{encodedReturnUrl}">
         <label>Username <input name="username" autocomplete="username" required></label>
         <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
         <button type="submit">Sign in</button></form></main></body></html>
         """;
     return Results.Content(html, "text/html; charset=utf-8");
-});
+}).AllowAnonymous();
 
 app.MapPost("/admin/login", async (
     HttpContext context,
@@ -126,6 +142,7 @@ app.MapPost("/admin/login", async (
     IAntiforgery antiforgery,
     CancellationToken cancellationToken) =>
 {
+    context.Response.Headers.CacheControl = "no-store";
     if (!context.Request.IsHttps)
     {
         return Results.StatusCode(StatusCodes.Status426UpgradeRequired);
@@ -155,14 +172,68 @@ app.MapPost("/admin/login", async (
         return Results.Redirect("/admin/login?invalid=1");
     }
 
-    var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, "Administrator"), new Claim(ClaimTypes.Role, "Administrator")], CookieAuthenticationDefaults.AuthenticationScheme);
+    var sessionExpiresAt = DateTimeOffset.UtcNow.AddHours(8);
+    var identity = new ClaimsIdentity([
+        new Claim(ClaimTypes.Name, "Administrator"),
+        new Claim(ClaimTypes.Role, "Administrator"),
+        new Claim(CookieRevalidatingAuthenticationStateProvider.SessionExpiryClaim,
+            sessionExpiresAt.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture))
+    ], CookieAuthenticationDefaults.AuthenticationScheme);
     await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity), new AuthenticationProperties
     {
         IsPersistent = false,
         AllowRefresh = false
     });
-    return Results.Redirect("/settings");
-}).RequireRateLimiting("admin-login");
+    var returnUrl = AdminLoginSecurity.GetSafeReturnUrl(form["returnUrl"].ToString());
+    return Results.Redirect(returnUrl);
+}).AllowAnonymous()
+    .RequireRateLimiting("admin-login")
+    .WithMetadata(new RequestSizeLimitAttribute(8192));
+
+app.MapGet("/admin/logout", (HttpContext context, IAntiforgery antiforgery) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    if (!context.Request.IsHttps)
+    {
+        return Results.StatusCode(StatusCodes.Status426UpgradeRequired);
+    }
+    var tokens = antiforgery.GetAndStoreTokens(context);
+    var encodedToken = HtmlEncoder.Default.Encode(tokens.RequestToken ?? string.Empty);
+    var html = $"""
+        <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>Sign out</title><body><main><h1>Sign out</h1>
+        <form method="post" action="/admin/logout">
+        <input type="hidden" name="__RequestVerificationToken" value="{encodedToken}">
+        <button type="submit">Sign out</button></form></main></body></html>
+        """;
+    return Results.Content(html, "text/html; charset=utf-8");
+}).RequireAuthorization();
+
+app.MapPost("/admin/logout", async (HttpContext context, IAntiforgery antiforgery) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    if (!context.Request.IsHttps)
+    {
+        return Results.StatusCode(StatusCodes.Status426UpgradeRequired);
+    }
+    if (!context.Request.HasFormContentType || context.Request.ContentLength is > 8192)
+    {
+        return Results.BadRequest();
+    }
+
+    try
+    {
+        await antiforgery.ValidateRequestAsync(context);
+    }
+    catch (AntiforgeryValidationException)
+    {
+        return Results.BadRequest();
+    }
+
+    await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+    return Results.Redirect("/admin/login");
+}).RequireAuthorization()
+    .WithMetadata(new RequestSizeLimitAttribute(8192));
 
 // Configure the HTTP request pipeline.
 if (!app.Environment.IsDevelopment())
@@ -174,9 +245,10 @@ if (!app.Environment.IsDevelopment())
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
 app.UseHttpsRedirection();
 
-app.MapStaticAssets();
+app.MapStaticAssets().AllowAnonymous();
 app.MapRazorComponents<App>()
-    .AddInteractiveServerRenderMode();
+    .AddInteractiveServerRenderMode()
+    .RequireAuthorization();
 
 app.Run();
 

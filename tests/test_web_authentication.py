@@ -1,0 +1,258 @@
+import http.client
+import os
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import urlencode
+
+
+REPO = Path(__file__).resolve().parents[1]
+APP_DLL = REPO / "src" / "NuvioDownloader.Web" / "bin" / "Release" / "net11.0" / "NuvioDownloader.Web.dll"
+TEST_USERNAME = "nuvio-auth-smoke-user"
+TEST_PASSWORD = "Smoke-Only-Secret-Not-A-Production-Credential"
+
+
+class InputParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.inputs = {}
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "input":
+            fields = dict(attrs)
+            if fields.get("name"):
+                self.inputs[fields["name"]] = fields.get("value", "")
+
+
+class WebApp:
+    def __init__(self, trusted_proxy: str, include_admin: bool):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            self.port = listener.getsockname()[1]
+        self.temp_root = tempfile.TemporaryDirectory(prefix="nuvio-auth-http-", dir="/tmp/opencode")
+        self.root = Path(self.temp_root.name)
+        environment = os.environ.copy()
+        environment.pop("ADMIN_USERNAME", None)
+        environment.pop("ADMIN_PASSWORD", None)
+        environment.update({
+            "ASPNETCORE_ENVIRONMENT": "Production",
+            "ASPNETCORE_URLS": f"http://127.0.0.1:{self.port}",
+            "TRUSTED_PROXY_IPS": trusted_proxy,
+            "APP_STATE_DIR": str(self.root / "state"),
+            "MEDIA_ROOT": str(self.root / "media"),
+            "DOWNLOAD_STAGING_ROOT": str(self.root / "staging"),
+            "REQUIRE_MEDIA_STORAGE_MARKERS": "false",
+        })
+        if include_admin:
+            environment["ADMIN_USERNAME"] = TEST_USERNAME
+            environment["ADMIN_PASSWORD"] = TEST_PASSWORD
+        self.process = subprocess.Popen(
+            ["dotnet", str(APP_DLL)],
+            cwd=self.root,
+            env=environment,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.wait_until_ready()
+
+    def close(self):
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=5)
+        self.temp_root.cleanup()
+
+    def wait_until_ready(self):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                raise RuntimeError("The authentication smoke-test app exited during startup.")
+            try:
+                status, _, _ = self.request("GET", "/health/live")
+                if status == 200:
+                    return
+            except OSError:
+                time.sleep(0.2)
+        raise TimeoutError("The authentication smoke-test app did not become ready.")
+
+    def request(self, method, path, headers=None, body=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        connection.request(method, path, body=body, headers=headers or {})
+        response = connection.getresponse()
+        result = response.status, response, response.read()
+        connection.close()
+        return result
+
+
+class WebAuthenticationSmokeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not APP_DLL.is_file():
+            raise RuntimeError("Build NuvioDownloader.Web in Release before running this test.")
+
+    def test_application_requires_admin_but_keeps_health_anonymous(self):
+        app = WebApp("127.0.0.1", include_admin=True)
+        self.addCleanup(app.close)
+
+        for path in ("/", "/settings", "/logs", "/not-found", "/Error"):
+            with self.subTest(path=path):
+                status, response, _ = app.request("GET", path)
+                self.assertEqual(302, status)
+                self.assertIn("/admin/login", response.getheader("Location", ""))
+
+        status, _, _ = app.request("POST", "/_blazor/negotiate?negotiateVersion=1", {"Content-Type": "application/json"}, "{}")
+        self.assertIn(status, {401, 302, 403})
+        self.assertEqual(200, app.request("GET", "/health/live")[0])
+        self.assertIn(app.request("GET", "/health/ready")[0], {200, 503})
+        self.assertEqual(426, app.request("GET", "/admin/login")[0])
+
+        status, login_response, login_page = app.request(
+            "GET",
+            "/admin/login?ReturnUrl=https%3A%2F%2Fattacker.invalid",
+            {"X-Forwarded-Proto": "https"},
+        )
+        self.assertEqual(200, status)
+        self.assertIn("no-store", login_response.getheader("Cache-Control", ""))
+        login_form = self.parse_form(login_page)
+        self.assertEqual("/", login_form["returnUrl"])
+        cookies = self.cookies(login_response)
+        self.assertTrue(cookies)
+
+        form_headers = {
+            "X-Forwarded-Proto": "https",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Cookie": self.cookie_header(cookies),
+        }
+        bad_csrf_status, _, _ = app.request(
+            "POST", "/admin/login", form_headers,
+            urlencode({"username": TEST_USERNAME, "password": TEST_PASSWORD, "__RequestVerificationToken": "missing"}),
+        )
+        self.assertEqual(400, bad_csrf_status)
+
+        wrong_status, wrong_response, _ = app.request(
+            "POST", "/admin/login", form_headers,
+            urlencode({
+                "username": TEST_USERNAME,
+                "password": "incorrect-smoke-test-password",
+                "__RequestVerificationToken": login_form["__RequestVerificationToken"],
+            }),
+        )
+        self.assertEqual(302, wrong_status)
+        self.assertEqual("/admin/login?invalid=1", wrong_response.getheader("Location"))
+        self.assertNotIn("NuvioDownloader.Admin.v2", self.cookies(wrong_response))
+
+        status, login_response, _ = app.request(
+            "POST", "/admin/login", form_headers,
+            urlencode({
+                "username": TEST_USERNAME,
+                "password": TEST_PASSWORD,
+                "returnUrl": "/",
+                "__RequestVerificationToken": login_form["__RequestVerificationToken"],
+            }),
+        )
+        self.assertEqual(302, status)
+        self.assertEqual("/", login_response.getheader("Location"))
+        auth_cookies = self.cookies(login_response)
+        self.assertIn("NuvioDownloader.Admin.v2", auth_cookies)
+        auth_cookie_header = self.cookie_header(auth_cookies)
+        set_cookies = [value for key, value in login_response.getheaders() if key.lower() == "set-cookie"]
+        self.assertTrue(any("secure" in value.lower() for value in set_cookies))
+
+        for path in ("/", "/settings", "/logs"):
+            with self.subTest(authenticated_path=path):
+                status, _, body = app.request("GET", path, {"X-Forwarded-Proto": "https", "Cookie": auth_cookie_header})
+                self.assertEqual(200, status)
+                if path == "/":
+                    self.assertIn(b"Movies", body)
+
+        self.assertEqual(426, app.request("GET", "/admin/logout", {"Cookie": auth_cookie_header})[0])
+        status, logout_response, logout_page = app.request(
+            "GET", "/admin/logout", {"X-Forwarded-Proto": "https", "Cookie": auth_cookie_header}
+        )
+        self.assertEqual(200, status)
+        logout_form = self.parse_form(logout_page)
+        logout_cookies = dict(auth_cookies)
+        logout_cookies.update(self.cookies(logout_response))
+        status, logout_response, _ = app.request(
+            "POST", "/admin/logout",
+            {
+                "X-Forwarded-Proto": "https",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": self.cookie_header(logout_cookies),
+            },
+            urlencode({"__RequestVerificationToken": logout_form["__RequestVerificationToken"]}),
+        )
+        self.assertEqual(302, status)
+        self.assertEqual("/admin/login", logout_response.getheader("Location"))
+
+        limiter_headers = {"X-Forwarded-Proto": "https", "Content-Type": "application/x-www-form-urlencoded"}
+        for _ in range(2):
+            status, _, _ = app.request("POST", "/admin/login", limiter_headers, "invalid=1")
+            self.assertEqual(400, status)
+        status, _, _ = app.request("POST", "/admin/login", limiter_headers, "invalid=1")
+        self.assertEqual(429, status)
+
+    def test_untrusted_forwarded_proto_does_not_enable_login(self):
+        app = WebApp("127.0.0.2", include_admin=True)
+        self.addCleanup(app.close)
+
+        status, _, _ = app.request("GET", "/admin/login", {"X-Forwarded-Proto": "https"})
+        self.assertEqual(426, status)
+
+    def test_missing_admin_configuration_fails_login_closed(self):
+        app = WebApp("127.0.0.1", include_admin=False)
+        self.addCleanup(app.close)
+
+        status, response, body = app.request("GET", "/admin/login", {"X-Forwarded-Proto": "https"})
+        self.assertEqual(200, status)
+        form = self.parse_form(body)
+        cookies = self.cookies(response)
+        status, response, _ = app.request(
+            "POST", "/admin/login",
+            {
+                "X-Forwarded-Proto": "https",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Cookie": self.cookie_header(cookies),
+            },
+            urlencode({
+                "username": TEST_USERNAME,
+                "password": TEST_PASSWORD,
+                "__RequestVerificationToken": form["__RequestVerificationToken"],
+            }),
+        )
+        self.assertEqual(302, status)
+        self.assertEqual("/admin/login?invalid=1", response.getheader("Location"))
+        self.assertNotIn("NuvioDownloader.Admin.v2", self.cookies(response))
+
+    @staticmethod
+    def parse_form(body):
+        parser = InputParser()
+        parser.feed(body.decode("utf-8"))
+        if "__RequestVerificationToken" not in parser.inputs:
+            raise AssertionError("Antiforgery token was not rendered.")
+        return parser.inputs
+
+    @staticmethod
+    def cookies(response):
+        parsed = {}
+        for header in response.getheaders():
+            if header[0].lower() == "set-cookie":
+                pair = header[1].split(";", 1)[0]
+                if "=" in pair:
+                    name, value = pair.split("=", 1)
+                    parsed[name] = value
+        return parsed
+
+    @staticmethod
+    def cookie_header(cookies):
+        return "; ".join(f"{name}={value}" for name, value in cookies.items())
+
+
+if __name__ == "__main__":
+    unittest.main()

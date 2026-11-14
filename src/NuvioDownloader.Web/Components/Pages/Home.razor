@@ -1,5 +1,6 @@
 @page "/"
 @rendermode InteractiveServer
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
 @implements IAsyncDisposable
 
 <PageTitle>Movies</PageTitle>
