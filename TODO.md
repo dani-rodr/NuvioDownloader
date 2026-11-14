@@ -41,7 +41,8 @@
 - [x] Add the LXC root-helper control loop, env credential updates, bounded recovery, and fake-runner update/rollback tests.
 - [x] Add explicit source preview and estimated download-size column.
 - [x] Deploy Release A source-size correction (`8d31aff`) to LXC 106 at immutable digest `sha256:020876879188878629ed16b589ca5c8a02189d8058e9498225e8f1c43b232d7f`; verify readiness, all four control mounts, UID 1000 access, anonymous redirect, HTTPS login, fresh idle/release acknowledgment, and restore the updater timer.
-- [ ] Release B is committed and published at `sha256:467d98f7102306e84e4445f97276dafabc3bae1db6311306cfdc86228607cc43`; it is not deployed. Coordinate the second rollout only after fresh maintenance-window confirmation and the existing Release B safety checks.
+- [x] Deploy Release B at `sha256:467d98f7102306e84e4445f97276dafabc3bae1db6311306cfdc86228607cc43` after fresh maintenance-window confirmation; verify fresh idle/release acknowledgments, readiness, control mounts, helper availability, automatic-updates-on, and restore the enabled timer.
+- [ ] User: sign in and verify the authenticated Settings page shows the helper available and automatic updates enabled. Do not submit credentials or start a real download as part of this check.
 
 ## Proxmox Docker LXC deployment
 
