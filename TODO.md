@@ -26,7 +26,7 @@
 ## Movies, Settings, Logs, and safe updates
 
 - [x] Reserve optional Jellyfin/Home Assistant credentials and env-only administrator login settings; no new integrations enabled.
-- [ ] Add bounded redacted structured application events and Logs view.
+- [x] Add bounded redacted structured application events and Logs view.
 - [ ] Add Movies/Settings navigation, protected admin login, write-only credentials editor, update check/frequency, and secure transport.
 - [ ] Add explicit source preview and estimated download-size column.
 - [ ] Add maintenance/drain protocol and least-privilege scheduled LXC updater; keep automatic updates off by default.

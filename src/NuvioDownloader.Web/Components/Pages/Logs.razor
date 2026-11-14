@@ -1,0 +1,97 @@
+@page "/logs"
+@rendermode InteractiveServer
+@inject NuvioDownloader.Core.Logging.IApplicationEventLog EventLog
+
+<PageTitle>Logs</PageTitle>
+
+<section class="movies-page">
+    <header class="page-heading">
+        <div>
+            <p class="eyebrow">APPLICATION ACTIVITY</p>
+            <h1>Logs</h1>
+            <p class="muted">Recent safe application events. Credentials, request URLs, and response content are not shown.</p>
+        </div>
+        <button class="btn btn-outline-primary" @onclick="RefreshAsync" disabled="@_loading">
+            @(_loading ? "Refreshing…" : "Refresh")
+        </button>
+    </header>
+
+    <div class="mb-3">
+        <label class="form-label" for="severity-filter">Severity</label>
+        <select id="severity-filter" class="form-select" style="max-width: 16rem" @bind="_severity">
+            <option value="All">All levels</option>
+            <option value="Error">Errors</option>
+            <option value="Warning">Warnings</option>
+            <option value="Information">Information</option>
+        </select>
+    </div>
+
+    @if (_error)
+    {
+        <div class="alert alert-warning" role="status">Persistent application logs are currently unavailable.</div>
+    }
+    else if (_events.Count == 0)
+    {
+        <div class="alert alert-light" role="status">No application events have been recorded yet.</div>
+    }
+    else
+    {
+        <div class="list-group">
+            @foreach (var entry in FilteredEvents)
+            {
+                <article class="list-group-item">
+                    <div class="d-flex justify-content-between flex-wrap gap-2">
+                        <strong>@entry.Code</strong>
+                        <span class="badge @SeverityClass(entry.Severity)">@entry.Severity</span>
+                    </div>
+                    <p class="mb-1">@entry.Message</p>
+                    <small class="text-body-secondary">
+                        <time datetime="@entry.Timestamp.ToString("O")">@entry.Timestamp.ToLocalTime().ToString("g")</time>
+                        @if (!string.IsNullOrWhiteSpace(entry.MovieTitle))
+                        {
+                            <span> · @entry.MovieTitle</span>
+                        }
+                    </small>
+                </article>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    private IReadOnlyList<NuvioDownloader.Core.Logging.ApplicationEvent> _events = [];
+    private string _severity = "All";
+    private bool _loading;
+    private bool _error;
+
+    private IEnumerable<NuvioDownloader.Core.Logging.ApplicationEvent> FilteredEvents =>
+        _severity == "All" ? _events : _events.Where(entry => entry.Severity.Equals(_severity, StringComparison.OrdinalIgnoreCase));
+
+    protected override Task OnInitializedAsync() => RefreshAsync();
+
+    private async Task RefreshAsync()
+    {
+        _loading = true;
+        _error = false;
+        try
+        {
+            _events = await EventLog.ReadRecentAsync(200);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            _error = true;
+            _events = [];
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private static string SeverityClass(string severity) => severity.ToUpperInvariant() switch
+    {
+        "ERROR" => "text-bg-danger",
+        "WARNING" => "text-bg-warning",
+        _ => "text-bg-secondary"
+    };
+}

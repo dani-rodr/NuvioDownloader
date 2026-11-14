@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using NuvioDownloader.Core.Abstractions;
 using NuvioDownloader.Core.Downloads;
 using NuvioDownloader.Core.Movies;
+using NuvioDownloader.Core.Logging;
 using NuvioDownloader.Infrastructure.Configuration;
 
 namespace NuvioDownloader.Infrastructure.Downloads;
@@ -15,7 +16,8 @@ public sealed class DownloadCoordinator(
     IManagedMovieStorage storage,
     IVideoFileValidator videoFileValidator,
     IHttpClientFactory httpClientFactory,
-    IOptions<MediaOptions> mediaOptions) : BackgroundService, IDownloadCoordinator
+    IOptions<MediaOptions> mediaOptions,
+    IApplicationEventLog eventLog) : BackgroundService, IDownloadCoordinator
 {
     public const string HttpClientName = "download";
     private const long ProgressUpdateIntervalBytes = 2 * 1024 * 1024;
@@ -47,6 +49,7 @@ public sealed class DownloadCoordinator(
         try
         {
             await _queue.Writer.WriteAsync(new QueuedDownload(movie, cancellation), cancellationToken);
+            await eventLog.WriteAsync("Information", "download.queued", "Download queued.", movie.ContentId, movie.Title);
         }
         catch
         {
@@ -56,7 +59,7 @@ public sealed class DownloadCoordinator(
         }
     }
 
-    public Task CancelAsync(string contentId, CancellationToken cancellationToken = default)
+    public async Task CancelAsync(string contentId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (_cancellations.TryGetValue(contentId, out var cancellation))
@@ -64,6 +67,10 @@ public sealed class DownloadCoordinator(
             try
             {
                 cancellation.Cancel();
+                if (_jobs.TryGetValue(contentId, out var cancelledJob))
+                {
+                    await eventLog.WriteAsync("Information", "download.cancel_requested", "Download cancellation requested.", contentId, cancelledJob.Title, cancellationToken: cancellationToken);
+                }
                 if (_jobs.TryGetValue(contentId, out var job) && job.Status == DownloadStatus.Queued)
                 {
                     _jobs[contentId] = job with
@@ -79,7 +86,6 @@ public sealed class DownloadCoordinator(
                 // The job finished while cancellation was requested.
             }
         }
-        return Task.CompletedTask;
     }
 
     public IReadOnlyList<DownloadJobSnapshot> GetJobs() =>
@@ -116,7 +122,11 @@ public sealed class DownloadCoordinator(
         {
             token.ThrowIfCancellationRequested();
             SetJob(movie, DownloadStatus.Searching, 0, null, null);
+            await eventLog.WriteAsync("Information", "source.search_started", "Searching for eligible cached sources.", movie.ContentId, movie.Title);
             var search = await sourceResolver.SearchAsync(movie, token);
+            await eventLog.WriteAsync("Information", "source.search_completed", search.Candidates.Count == 0
+                ? "Source search returned no eligible candidates."
+                : "Source search found an eligible candidate.", movie.ContentId, movie.Title);
             if (search.Candidates.Count == 0)
             {
                 if (search.SourceErrorCount > 0)
@@ -152,10 +162,12 @@ public sealed class DownloadCoordinator(
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             SetJob(movie, DownloadStatus.Cancelled, 0, null, "Download cancelled.");
+            await eventLog.WriteAsync("Information", "download.cancelled", "Download cancelled.", movie.ContentId, movie.Title);
         }
         catch (Exception exception)
         {
             SetJob(movie, DownloadStatus.Failed, 0, null, SafeError(exception));
+            await eventLog.WriteAsync("Error", "download.failed", SafeError(exception), movie.ContentId, movie.Title);
         }
         finally
         {
@@ -167,7 +179,7 @@ public sealed class DownloadCoordinator(
                 }
                 catch (Exception cleanupException) when (cleanupException is IOException or UnauthorizedAccessException)
                 {
-                    // Staging cleanup must not terminate the hosted worker.
+                    await eventLog.WriteAsync("Warning", "download.staging_cleanup_failed", "Temporary download cleanup failed.", movie.ContentId, movie.Title);
                 }
             }
             _cancellations.TryRemove(movie.ContentId, out _);
@@ -263,6 +275,7 @@ public sealed class DownloadCoordinator(
         await videoFileValidator.ValidateAsync(stagingPath, cancellationToken);
         await storage.PublishAsync(movie, candidate, stagingPath, received, cancellationToken);
         SetJob(movie, DownloadStatus.Completed, received, totalBytes ?? received, null);
+        await eventLog.WriteAsync("Information", "download.published", "Download validated and published to managed storage.", movie.ContentId, movie.Title);
     }
 
     private static async Task<HttpResponseMessage> SendFollowingSafeRedirectsAsync(

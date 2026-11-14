@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 using NuvioDownloader.Core.Abstractions;
 using NuvioDownloader.Core.Downloads;
 using NuvioDownloader.Core.Movies;
+using NuvioDownloader.Core.Logging;
 using NuvioDownloader.Core.Storage;
 using NuvioDownloader.Infrastructure.Configuration;
 using NuvioDownloader.Infrastructure.Downloads;
@@ -92,7 +93,8 @@ public sealed class DownloadCoordinatorTests
             {
                 MinimumFreeSpaceBytes = 0,
                 MaximumDownloadBytes = maximumBytes
-            }));
+            }),
+            new FakeEventLog());
 
     private static string CreateTestRoot()
     {
@@ -144,6 +146,14 @@ public sealed class DownloadCoordinatorTests
     private sealed class FakeHttpClientFactory(HttpClient client) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => client;
+    }
+
+    private sealed class FakeEventLog : IApplicationEventLog
+    {
+        public Task WriteAsync(string severity, string code, string message, string? contentId = null, string? movieTitle = null, string? correlationId = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+        public Task<IReadOnlyList<ApplicationEvent>> ReadRecentAsync(int count = 200, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<ApplicationEvent>>([]);
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responseFactory) : HttpMessageHandler
