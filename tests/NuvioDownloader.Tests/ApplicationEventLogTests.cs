@@ -44,7 +44,7 @@ public sealed class ApplicationEventLogTests
         {
             var eventLog = new JsonlApplicationEventLog(root, loggerFactory.CreateLogger<JsonlApplicationEventLog>());
             await eventLog.WriteAsync("Information", "test.one", "One");
-            await File.AppendAllTextAsync(Path.Combine(root, "logs", "events.jsonl"), "{broken}\n");
+            await File.AppendAllTextAsync(Path.Combine(root, "logs", "events.jsonl"), "{broken}");
             await eventLog.WriteAsync("Information", "test.two", "Two");
 
             var result = await eventLog.ReadRecentAsync(int.MaxValue);

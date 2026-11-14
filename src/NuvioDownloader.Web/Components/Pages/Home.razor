@@ -137,7 +137,7 @@
                             @if (preview.Status == MovieSourcePreviewStatus.Available)
                             {
                                 <strong>@(preview.Candidate?.SizeBytes is long size ? FormatBytes(size) : "Unknown")</strong>
-                                <span class="muted small">Estimated</span>
+                                <span class="muted small">@(IsPreviewExpired(item.Movie.ContentId) ? "Estimate expired · check again" : "Estimated")</span>
                             }
                             else
                             {
@@ -160,7 +160,7 @@
                         }
                         else
                         {
-                            <button class="btn btn-outline-primary btn-sm" @onclick="() => CheckSourceAsync(item.Movie)" disabled="@_previewing.Contains(item.Movie.ContentId)">Check source</button>
+                            <button class="btn btn-outline-primary btn-sm" @onclick="() => CheckSourceAsync(item.Movie)" disabled="@_previewing.Contains(item.Movie.ContentId)">@(_previews.ContainsKey(item.Movie.ContentId) ? "Refresh estimate" : "Check source")</button>
                             <button class="btn btn-primary btn-sm" @onclick="() => DownloadAsync(item.Movie)">@(job?.Status is DownloadStatus.NoSources or DownloadStatus.Failed or DownloadStatus.Cancelled ? "Retry" : "Download")</button>
                         }
                     </div>
@@ -186,6 +186,7 @@
     private DateTimeOffset? _lastRefresh;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<string, MovieSourcePreview> _previews = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTimeOffset> _previewCheckedAt = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _previewing = new(StringComparer.OrdinalIgnoreCase);
 
     protected override async Task OnInitializedAsync()
@@ -241,6 +242,7 @@
         try
         {
             _previews[movie.ContentId] = await SourcePreviews.GetAsync(movie, _lifetime.Token);
+            _previewCheckedAt[movie.ContentId] = DateTimeOffset.UtcNow;
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
         {
@@ -249,12 +251,17 @@
         catch
         {
             _previews[movie.ContentId] = new MovieSourcePreview(MovieSourcePreviewStatus.Failed, null, "The source search could not be completed.");
+            _previewCheckedAt[movie.ContentId] = DateTimeOffset.UtcNow;
         }
         finally
         {
             _previewing.Remove(movie.ContentId);
         }
     }
+
+    private bool IsPreviewExpired(string contentId) =>
+        !_previewCheckedAt.TryGetValue(contentId, out var checkedAt)
+        || DateTimeOffset.UtcNow - checkedAt > TimeSpan.FromMinutes(5);
 
     private async Task CancelAsync(string contentId)
     {

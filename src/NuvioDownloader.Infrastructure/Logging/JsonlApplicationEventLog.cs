@@ -58,8 +58,23 @@ public sealed class JsonlApplicationEventLog : IApplicationEventLog
                     path = GetActivePath();
                 }
 
+                var needsLineBreak = false;
+                if (File.Exists(path))
+                {
+                    await using var inspect = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1, useAsync: true);
+                    if (inspect.Length > 0)
+                    {
+                        inspect.Seek(-1, SeekOrigin.End);
+                        needsLineBreak = inspect.ReadByte() != (byte)'\n';
+                    }
+                }
+
                 await using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read, 4096, useAsync: true);
                 RestrictPermissions(path, isDirectory: false);
+                if (needsLineBreak)
+                {
+                    await stream.WriteAsync("\n"u8.ToArray(), cancellationToken);
+                }
                 await stream.WriteAsync(bytes, cancellationToken);
                 await stream.FlushAsync(cancellationToken);
                 TrimFiles();
