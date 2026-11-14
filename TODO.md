@@ -29,9 +29,10 @@
 - [x] Add bounded redacted structured application events and Logs view.
 - [x] Rename the library page to Movies and add Settings/Logs navigation.
 - [x] Add env-only administrator login credentials and reject login over untrusted HTTP.
+- [x] Require administrator authentication for Movies, Settings, Logs, and interactive endpoints; add logout, expiry revalidation, and local return-path checks.
 - [x] Add exact-IP, one-hop forwarded-header trust for the Cloudflared HTTPS origin; ignore spoofed headers from untrusted peers.
 - [x] Add versioned persistent update preferences with automatic updates defaulting off and fail-closed handling of corrupt settings.
-- [ ] Set `TRUSTED_PROXY_IPS=192.168.0.134` in the deployment `.env` and verify the Cloudflare Access-protected route.
+- [ ] Set `TRUSTED_PROXY_IPS=192.168.0.134` in the deployment `.env` and verify the HTTPS administrator-login route (Cloudflare Access is optional defense in depth).
 - [x] Add the HTTPS-only write-only integration credential editor and protected, allowlisted credential-to-env helper path; admin credentials remain excluded.
 - [x] Add scheduled/manual image update checks, configurable frequency, opt-in idle-only application, and rollback in the uninstalled LXC helper.
 - [x] Add in-process maintenance admission gate covering queued/in-flight downloads, source previews, and managed-file deletion.

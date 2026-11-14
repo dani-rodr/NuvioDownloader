@@ -31,11 +31,11 @@ Automatic sync is intentionally not enabled. The same application operations are
    dotnet run --project src/NuvioDownloader.Web
    ```
 
-The app loads `.env` only when a process environment variable with the same name is not already set. Use a shell or deployment environment variable to override local settings. `ADMIN_USERNAME` and `ADMIN_PASSWORD` are reserved for the protected Settings login; protect `.env` with restrictive permissions. These values must never be shown in the UI or logs, and there is no default administrator account. Do not send credentials until trusted HTTPS or a secure tunnel is configured.
+The app loads `.env` only when a process environment variable with the same name is not already set. Use a shell or deployment environment variable to override local settings. `ADMIN_USERNAME` and `ADMIN_PASSWORD` protect the entire application; protect `.env` with restrictive permissions. These values must never be shown in the UI or logs, and there is no default administrator account. Direct HTTP login is rejected.
 
 ### Cloudflared HTTPS proxy
 
-The app can recognize HTTPS terminated by the Home Assistant Cloudflared add-on only when `TRUSTED_PROXY_IPS` contains the **exact source IP address observed by the app** for that connector. Do not use the whole LAN as a trusted proxy network. Forwarded headers are limited to one hop and ignored from all other peers. Keep a Cloudflare Access allow policy on `nuviodownloader.danirodr.cc`; the tunnel alone is not an access policy. Set the tunnel origin to `http://192.168.0.169:80`. The tunnel's final hop to the app remains HTTP, so the LAN must remain trusted. Direct HTTP admin login continues to return 426. Verify the external route and Access challenge before supplying any credentials.
+The app can recognize HTTPS terminated by the Home Assistant Cloudflared add-on only when `TRUSTED_PROXY_IPS` contains the **exact source IP address observed by the app** for that connector. Do not use the whole LAN as a trusted proxy network. Forwarded headers are limited to one hop and ignored from all other peers. The tunnel origin is `http://192.168.0.169:80`; its final hop to the app remains HTTP. Cloudflare Access is optional defense in depth; the app itself requires administrator sign-in for Movies, Settings, Logs, and all interactive operations. Direct HTTP login continues to return 426. Verify the HTTPS hostname and administrator login before sending credentials.
 
 ## Run with Docker
 
@@ -50,7 +50,7 @@ Docker Compose is the recommended way to try the app. Docker builds the .NET 11 
    docker compose up --build -d
    ```
 
-4. Open <http://localhost:5082>. The port is bound to localhost only because the app does not have user authentication yet.
+4. The Compose endpoint is HTTP-only and direct login is rejected. For interactive local use, configure non-default `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, then run `dotnet run --project src/NuvioDownloader.Web --launch-profile https` and open <https://localhost:7071>. Trust the local .NET development certificate as prompted. Never enable credentials over the HTTP endpoint.
 
 Movies, staging files, and the managed-file registry are persisted under `./data`, mounted at `/app/data` inside the container. Compose overrides the media paths to container paths; the host media directory remains `./data/media/movies`.
 
@@ -98,7 +98,7 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-Edit `.env` and set the integration credentials, `IMAGE_TAG` to the full SHA tag from the successful Actions run, and `MEDIA_STORAGE_ID` to the exact ID printed on Proxmox. `LXC_HOST_PORT=80` publishes the app on the default HTTP port. Keep `BIND_ADDRESS=0.0.0.0` only if the LXC firewall restricts port 80 to your trusted LAN; Movies and Logs remain available without sign-in, and the app must not be exposed to the internet. Administrator sign-in and Settings reject plain HTTP; configure trusted HTTPS before sending credentials.
+Edit `.env` locally and set the integration credentials, `ADMIN_USERNAME` and `ADMIN_PASSWORD` to non-default values, `IMAGE_TAG` to the full SHA tag from the successful Actions run, and `MEDIA_STORAGE_ID` to the exact ID printed on Proxmox. Configure `TRUSTED_PROXY_IPS` to the exact Cloudflared connector source IP (`192.168.0.134` for the current plan) only after confirming that IP. `LXC_HOST_PORT=80` publishes the app on the default HTTP origin port; the app trusts forwarded HTTPS only from the configured connector. All application pages require administrator authentication. Never replace an existing deployment `.env` with `.env.example`; preserve unrelated values and mode `0600`.
 
 Create a GitHub classic personal access token with **read:packages** permission. Enter it at the prompt (do not put it in shell history or `.env`) and authenticate the LXC’s Docker client:
 
@@ -136,9 +136,9 @@ If the new image fails, restore the previous `IMAGE_TAG` and repeat those comman
 
 The repository now contains an optional LXC-side helper (`ops/lxc/nuvio-downloader-update.py`) and systemd timer. **It is not installed or enabled in the current LXC.** Do not install it until the coordinated rollout is approved and trusted HTTPS, admin bootstrap, SSD markers, and the helper's filesystem permissions have been verified.
 
-When approved, copy the helper, `ops/lxc/systemd/nuvio-downloader-update.service`, `ops/lxc/systemd/nuvio-downloader-update.timer`, and `ops/lxc/install-update-helper.sh` into the LXC, then run the installer as root from the directory containing those files. It creates only the dedicated control directories and installs the fixed-path helper/service. Provision a separate GitHub credential with **read:packages only** using `ops/lxc/provision-ghcr-read-credential.sh`; the token is entered without terminal echo and stored root-only under `/opt/nuvio-downloader/control`. Do not reuse or expose the web app's permissions to Docker or the Docker socket.
+When approved, copy the helper, `ops/lxc/systemd/nuvio-downloader-update.service`, `ops/lxc/systemd/nuvio-downloader-update.timer`, and `ops/lxc/install-update-helper.sh` into the LXC, then run the installer as root from the directory containing those files. It creates only the dedicated control directories and installs the fixed-path helper/service without enabling the timer. Provision a separate GitHub credential with **read:packages only** using `ops/lxc/provision-ghcr-read-credential.sh`; the token is entered without terminal echo and stored root-only under `/opt/nuvio-downloader/control`. Do not reuse or expose the web app's permissions to Docker or the Docker socket.
 
-After helper status is healthy, Settings can save nonsecret update preferences and request a manual check. Automatic application remains off by default. When explicitly enabled, the root helper pins the discovered image digest, validates the SSD identity markers, closes admission through the app's expiring maintenance request, waits for a fresh idle acknowledgment, replaces the container, and verifies health plus a new-container idle acknowledgment. Failed readiness attempts roll back to the previous image. The timer checks every five minutes but honors the configured 15-minute, hourly, six-hour, or daily interval; it does not use webhooks.
+After helper status is healthy and the user-provisioned registry credential is validated, explicitly enable the timer with `systemctl enable --now nuvio-downloader-update.timer`. Settings can save nonsecret update preferences and request a manual check. Automatic application remains off by default. When explicitly enabled, the root helper pins the discovered image digest, validates the SSD identity markers, closes admission through the app's expiring maintenance request, waits for a fresh idle acknowledgment, replaces the container, and verifies health plus a new-container idle acknowledgment. Failed readiness attempts roll back to the previous image digest. The timer checks every five minutes but honors the configured 15-minute, hourly, six-hour, or daily interval; it does not use webhooks.
 
 Integration credentials in Settings are write-only. Blank fields preserve existing values, and removal requires selecting the matching **Clear** box. The browser/app submits only allowlisted fields to the restricted helper; `ADMIN_USERNAME` and `ADMIN_PASSWORD` are never accepted by this path. Credential application drains work, preserves unrelated `.env` lines and mode `0600`, restarts the app, and verifies readiness. An interrupted credential transaction does not persist a plaintext backup; it fails closed for operator recovery, and the maintenance request expires rather than being renewed indefinitely.
 
@@ -160,7 +160,7 @@ This workspace task also sets **Ctrl+B** as your personal VS Code shortcut for *
 - The app stores its managed-file registry under `APP_STATE_DIR`. Delete-local is available only for files in that registry; it does not unsave items from Nuvio.
 - Download job progress is currently in memory; a process restart stops active jobs. Managed-file records persist locally as JSON.
 - No Nuvio library modifications, automatic deletion, eviction, Jellyfin API request, or Home Assistant API request is performed.
-- Movies and Logs are available without sign-in; Settings requires the env-configured administrator login over HTTPS. The current LXC deployment is HTTP-only, so login and Settings are unavailable there until trusted HTTPS is configured.
+- Movies, Settings, Logs, Blazor interactive endpoints, and their operations require the env-configured Administrator login. Generic health checks and nonsecret static assets are anonymous. Login and credential entry require HTTPS recognized from the actual connection or exact trusted proxy; direct HTTP and spoofed forwarded headers are rejected.
 
 ## Folder structure
 
