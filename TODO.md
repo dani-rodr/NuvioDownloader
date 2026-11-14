@@ -31,8 +31,10 @@
 - [x] Add GitHub Actions tests and publish tested images to GHCR on `master` and version-tag pushes.
 - [x] Document LXC, SSD marker, private registry authentication, manual update, and rollback procedures.
 - [ ] Reserve LXC 106's DHCP address and restrict port 5082 to the trusted LAN.
-- [ ] Write and verify the SSD storage marker files on Proxmox; do not run before confirming the SSD mount.
-- [ ] Deploy an immutable GHCR tag to LXC 106 and verify readiness, file ownership, and playback.
+- [x] Write and verify matching SSD storage markers after confirming the Proxmox SSD mount.
+- [x] Deploy the full-SHA GHCR image to LXC 106 with loopback-only binding; verify readiness and the rendered Nuvio movie list.
+- [ ] Restrict port 5082 to the trusted LAN with a scoped Proxmox firewall rule; review global firewall implications before enabling it.
+- [ ] Verify an end-to-end managed-file publish and Jellyfin playback on the mounted SSD.
 - [ ] Implement a safe idle/drain mechanism before enabling automatic container replacement.
 - [ ] Consider an atomic same-filesystem staging-to-movies rename to reduce peak space for large remuxes.
 
