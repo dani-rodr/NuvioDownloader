@@ -91,6 +91,10 @@ class UpdateHelper:
         self.docker_config = root / "control" / "docker-config"
         self.registry_token_path = root / "control" / "ghcr-read-token"
 
+    @property
+    def app_uid(self) -> int:
+        return 1000 if self.enforce_root_security else os.getuid()
+
     def run_once(self, force_check: bool = False) -> dict[str, object]:
         self._ensure_layout()
         with self.lock_path.open("a", encoding="ascii") as lock_file:
@@ -627,7 +631,7 @@ class UpdateHelper:
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
             try:
-                raw = self._read_untrusted_file(self.maintenance_ack_path, MAX_REQUEST_BYTES, expected_uid=1000, expected_mode=0o600)
+                raw = self._read_untrusted_file(self.maintenance_ack_path, MAX_REQUEST_BYTES, expected_uid=self.app_uid, expected_mode=0o600)
                 if raw is not None:
                     acknowledgment = json.loads(raw.decode("utf-8"))
                     if acknowledgment.get("schemaVersion") == 1 and acknowledgment.get("requestId") == request_id:
@@ -674,7 +678,7 @@ class UpdateHelper:
     def _remove_stale_acknowledgment(self) -> None:
         try:
             info = self.maintenance_ack_path.lstat()
-            if info.st_uid == 1000 and (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            if info.st_uid == self.app_uid and (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
                 self.maintenance_ack_path.unlink()
         except FileNotFoundError:
             pass
@@ -781,7 +785,7 @@ class UpdateHelper:
         requests: list[tuple[Path, str]] = []
         for path in sorted(self.inbox_dir.glob("check-*.json"), key=lambda entry: entry.name)[:64]:
             try:
-                raw = self._read_untrusted_file(path, MAX_REQUEST_BYTES, expected_uid=1000, expected_mode=0o600)
+                raw = self._read_untrusted_file(path, MAX_REQUEST_BYTES, expected_uid=self.app_uid, expected_mode=0o600)
                 if raw is None:
                     continue
                 request = json.loads(raw.decode("utf-8"))
@@ -823,7 +827,7 @@ class UpdateHelper:
             raw = self._read_untrusted_file(
                 path,
                 MAX_CREDENTIAL_REQUEST_BYTES,
-                expected_uid=1000,
+                expected_uid=self.app_uid,
                 expected_mode=0o600,
             )
             if raw is None:
@@ -862,7 +866,7 @@ class UpdateHelper:
         except OSError:
             return RuntimeSettings(valid=False)
         try:
-            raw = self._read_untrusted_file(self.settings_path, 8192, expected_uid=1000, expected_mode=0o600)
+            raw = self._read_untrusted_file(self.settings_path, 8192, expected_uid=self.app_uid, expected_mode=0o600)
             if raw is None:
                 raise ValueError
             data = json.loads(raw.decode("utf-8"))
@@ -1001,7 +1005,7 @@ class UpdateHelper:
     def _remove_untrusted_request(self, path: Path) -> None:
         try:
             info = path.lstat()
-            if info.st_uid == 1000 and (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            if info.st_uid == self.app_uid and (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
                 path.unlink()
         except OSError:
             pass
