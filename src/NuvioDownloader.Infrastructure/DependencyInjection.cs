@@ -66,6 +66,7 @@ public static class DependencyInjection
 
         services.AddSingleton<INuvioLibraryClient, NuvioApiClient>();
         services.AddSingleton<IMovieSourceResolver, AioStreamsSourceResolver>();
+        services.AddSingleton<IMovieSourcePreviewService, MovieSourcePreviewService>();
         services.AddSingleton<IManagedMovieStorage, ManagedMediaStorage>();
         services.AddSingleton<IVideoFileValidator, FfprobeVideoFileValidator>();
         services.AddSingleton<IApplicationEventLog>(provider => new JsonlApplicationEventLog(

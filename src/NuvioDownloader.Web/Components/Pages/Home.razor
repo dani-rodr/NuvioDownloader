@@ -126,6 +126,29 @@
                             <span class="status-badge @StatusClass(job)">@StatusText(job)</span>
                         }
                     </div>
+                    <div class="movie-status movie-download-size">
+                        <span class="metric-label">Download size</span>
+                        @if (_previewing.Contains(item.Movie.ContentId))
+                        {
+                            <span class="muted small">Checking source…</span>
+                        }
+                        else if (_previews.TryGetValue(item.Movie.ContentId, out var preview))
+                        {
+                            @if (preview.Status == MovieSourcePreviewStatus.Available)
+                            {
+                                <strong>@(preview.Candidate?.SizeBytes is long size ? FormatBytes(size) : "Unknown")</strong>
+                                <span class="muted small">Estimated</span>
+                            }
+                            else
+                            {
+                                <span class="muted small">@(preview.Status == MovieSourcePreviewStatus.NoSources ? "No usable source" : "Search failed")</span>
+                            }
+                        }
+                        else
+                        {
+                            <span class="muted small">Not checked</span>
+                        }
+                    </div>
                     <div class="movie-actions">
                         @if (item.ManagedFile is not null)
                         {
@@ -137,6 +160,7 @@
                         }
                         else
                         {
+                            <button class="btn btn-outline-primary btn-sm" @onclick="() => CheckSourceAsync(item.Movie)" disabled="@_previewing.Contains(item.Movie.ContentId)">Check source</button>
                             <button class="btn btn-primary btn-sm" @onclick="() => DownloadAsync(item.Movie)">@(job?.Status is DownloadStatus.NoSources or DownloadStatus.Failed or DownloadStatus.Cancelled ? "Retry" : "Download")</button>
                         }
                     </div>
@@ -150,6 +174,7 @@
     [Inject] private MovieLibraryService Library { get; set; } = default!;
     [Inject] private IManagedMovieStorage Storage { get; set; } = default!;
     [Inject] private IDownloadCoordinator Downloads { get; set; } = default!;
+    [Inject] private IMovieSourcePreviewService SourcePreviews { get; set; } = default!;
     [Inject] private IJSRuntime JavaScript { get; set; } = default!;
 
     private IReadOnlyList<MovieLibraryItem> _movies = [];
@@ -160,6 +185,8 @@
     private bool _storageUnavailable;
     private DateTimeOffset? _lastRefresh;
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly Dictionary<string, MovieSourcePreview> _previews = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _previewing = new(StringComparer.OrdinalIgnoreCase);
 
     protected override async Task OnInitializedAsync()
     {
@@ -201,6 +228,31 @@
         {
             _error = SafeMessage(exception);
             _storageUnavailable = exception is StorageUnavailableException;
+        }
+    }
+
+    private async Task CheckSourceAsync(SavedMovie movie)
+    {
+        if (!_previewing.Add(movie.ContentId))
+        {
+            return;
+        }
+
+        try
+        {
+            _previews[movie.ContentId] = await SourcePreviews.GetAsync(movie, _lifetime.Token);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+            // The page is shutting down.
+        }
+        catch
+        {
+            _previews[movie.ContentId] = new MovieSourcePreview(MovieSourcePreviewStatus.Failed, null, "The source search could not be completed.");
+        }
+        finally
+        {
+            _previewing.Remove(movie.ContentId);
         }
     }
 

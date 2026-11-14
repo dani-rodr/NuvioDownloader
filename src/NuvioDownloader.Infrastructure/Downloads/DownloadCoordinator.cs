@@ -30,7 +30,10 @@ public sealed class DownloadCoordinator(
     private readonly ConcurrentDictionary<string, DownloadJobSnapshot> _jobs = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _cancellations = new(StringComparer.OrdinalIgnoreCase);
 
-    public async Task QueueAsync(SavedMovie movie, CancellationToken cancellationToken = default)
+    public Task QueueAsync(SavedMovie movie, CancellationToken cancellationToken = default) =>
+        EnqueueAsync(movie, cancellationToken);
+
+    private async Task EnqueueAsync(SavedMovie movie, CancellationToken cancellationToken)
     {
         if (_jobs.TryGetValue(movie.ContentId, out var existing)
             && existing.Status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)

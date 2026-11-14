@@ -290,8 +290,14 @@ body {
 
 .movie-actions {
     display: flex;
-    flex: 0 0 112px;
+    flex: 0 0 190px;
+    flex-wrap: wrap;
+    gap: .4rem;
     justify-content: flex-end;
+}
+
+.movie-download-size {
+    flex-basis: 125px;
 }
 
 .download-progress {
