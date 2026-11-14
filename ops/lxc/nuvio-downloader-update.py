@@ -821,7 +821,7 @@ class UpdateHelper:
                 continue
             except OSError:
                 continue
-            if info.st_uid != 1000 or not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            if info.st_uid != self.app_uid or not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
                 continue
 
             raw = self._read_untrusted_file(
