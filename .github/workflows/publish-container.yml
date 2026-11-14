@@ -6,6 +6,9 @@ on:
       - master
     tags:
       - "v*"
+    paths-ignore:
+      - "**.md"
+      - ".vscode/**"
   pull_request:
     branches:
       - master
@@ -15,6 +18,42 @@ permissions:
   contents: read
 
 jobs:
+  image-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.detect.outputs.image }}
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect image-input changes
+        id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          if [[ "$EVENT_NAME" != "push" || "$REF_NAME" == refs/tags/* ]]; then
+            echo "image=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" =~ ^0+$ ]]; then
+            echo "image=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          changed_files="$(git diff --name-only "$BEFORE_SHA" "$CURRENT_SHA")"
+          if printf '%s\n' "$changed_files" | grep -Eq '^(src/|tests/|NuvioDownloader\.slnx$|global\.json$|Dockerfile$|\.dockerignore$|Directory\.Build\.|Directory\.Packages\.props$)'; then
+            echo "image=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=false" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -30,8 +69,8 @@ jobs:
         run: dotnet test NuvioDownloader.slnx --configuration Release
 
   publish:
-    if: github.event_name != 'pull_request'
-    needs: test
+    if: github.event_name != 'pull_request' && (github.event_name != 'push' || needs.image-changes.outputs.image == 'true')
+    needs: [test, image-changes]
     runs-on: ubuntu-latest
     permissions:
       contents: read

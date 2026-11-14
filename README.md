@@ -82,7 +82,7 @@ Do not generate a new marker ID on every restart. If the SSD is absent at LXC st
 
 ### Publish and deploy an image
 
-The GitHub Actions workflow `.github/workflows/publish-container.yml` runs the test suite on pull requests. On pushes to `master` or version tags, it publishes tested images to `ghcr.io/dani-rodr/nuviodownloader`, including a `sha-<full-commit>` tag and `latest`. Use the full-SHA tag for deployment; treat it as a stable reference for that source revision, not as a registry-enforced immutable tag. The package should remain private. GitHub Actions receives no Nuvio or AIOStreams credentials.
+The GitHub Actions workflow `.github/workflows/publish-container.yml` runs the test suite on pull requests. Pushes to `master` publish tested images only when application, test, or image-build inputs change; documentation and deployment-only changes do not publish a new image. Version-tag pushes publish tested images to `ghcr.io/dani-rodr/nuviodownloader`, including a `sha-<full-commit>` tag and `latest`. Use the full-SHA tag for deployment; treat it as a stable reference for that source revision, not as a registry-enforced immutable tag. The package should remain private. GitHub Actions receives no Nuvio or AIOStreams credentials. Publishing an image does **not** update LXC 106; deployments remain manual.
 
 For the first deployment, copy `compose.lxc.yaml` and `.env.example` to `/opt/nuvio-downloader` in the LXC (for example, with `scp` from the development machine). Create local state owned by UID/GID 1000:
 
@@ -93,7 +93,7 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-Edit `.env` and set the integration credentials, `IMAGE_TAG` to the full SHA tag from the successful Actions run, and `MEDIA_STORAGE_ID` to the exact ID printed on Proxmox. Keep `BIND_ADDRESS=0.0.0.0` only if the LXC firewall restricts port 5082 to your trusted LAN; the app currently has no login and must not be exposed to the internet.
+Edit `.env` and set the integration credentials, `IMAGE_TAG` to the full SHA tag from the successful Actions run, and `MEDIA_STORAGE_ID` to the exact ID printed on Proxmox. `LXC_HOST_PORT=80` publishes the app on the default HTTP port. Keep `BIND_ADDRESS=0.0.0.0` only if the LXC firewall restricts port 80 to your trusted LAN; the app currently has no login and must not be exposed to the internet.
 
 Create a GitHub classic personal access token with **read:packages** permission. Enter it at the prompt (do not put it in shell history or `.env`) and authenticate the LXC’s Docker client:
 
@@ -113,7 +113,7 @@ docker compose --file compose.lxc.yaml up -d
 docker compose --file compose.lxc.yaml ps
 ```
 
-Open `http://<LXC-IP>:5082`. Check `docker compose --file compose.lxc.yaml logs -f` and `curl -fsS http://127.0.0.1:5082/health/ready` from the LXC. Readiness is HTTP 200 only when the app can read both expected SSD markers; otherwise it returns 503 without exposing path details.
+Open `http://<LXC-IP>`. Check `docker compose --file compose.lxc.yaml logs -f` and `curl -fsS http://127.0.0.1/health/ready` from the LXC. Readiness is HTTP 200 only when the app can read both expected SSD markers; otherwise it returns 503 without exposing path details.
 
 ### Manual update and rollback
 

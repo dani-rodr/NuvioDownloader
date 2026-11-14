@@ -28,13 +28,12 @@
 - [x] Add production Compose configuration using full-commit GHCR image tags, non-root UID/GID 1000, separate SSD movies/staging bind mounts, and local registry/Data Protection state.
 - [x] Add required per-directory storage identity markers; fail closed when markers are absent or mismatched.
 - [x] Add liveness/readiness endpoints and surface unavailable SSD storage in the UI.
-- [x] Add GitHub Actions tests and publish tested images to GHCR on `master` and version-tag pushes.
+- [x] Add GitHub Actions tests and publish tested images to GHCR only when application or image-build inputs change.
 - [x] Document LXC, SSD marker, private registry authentication, manual update, and rollback procedures.
 - [ ] Reserve LXC 106's current DHCP address (192.168.0.169) in the router.
-- [x] Restrict port 5082 to 192.168.0.0/24 with a scoped Proxmox firewall rule.
+- [x] Restrict the app's HTTP port to 192.168.0.0/24 with a scoped Proxmox firewall rule.
 - [x] Write and verify matching SSD storage markers after confirming the Proxmox SSD mount.
-- [x] Deploy the full-SHA GHCR image to LXC 106 with loopback-only binding; verify readiness and the rendered Nuvio movie list.
-- [ ] Restrict port 5082 to the trusted LAN with a scoped Proxmox firewall rule; review global firewall implications before enabling it.
+- [x] Deploy the full-SHA GHCR image to LXC 106 with LAN-only HTTP access; verify readiness and the rendered Nuvio movie list.
 - [ ] Verify an end-to-end managed-file publish and Jellyfin playback on the mounted SSD.
 - [ ] Implement a safe idle/drain mechanism before enabling automatic container replacement.
 - [ ] Consider an atomic same-filesystem staging-to-movies rename to reduce peak space for large remuxes.
