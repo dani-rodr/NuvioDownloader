@@ -15,8 +15,31 @@ public sealed record ApplicationSettings(
 
 public sealed record ApplicationSettingsReadResult(ApplicationSettings Settings, bool IsCorrupt);
 
+public sealed record UpdateStatusSnapshot(
+    bool HelperAvailable,
+    bool CredentialEditorAvailable,
+    string Status,
+    string Message,
+    DateTimeOffset? LastCheckAt,
+    DateTimeOffset? UpdatedAt,
+    string? AvailableDigest = null);
+
 public interface IApplicationSettingsStore
 {
     Task<ApplicationSettingsReadResult> ReadAsync(CancellationToken cancellationToken = default);
     Task SaveAsync(ApplicationSettings settings, CancellationToken cancellationToken = default);
+}
+
+public interface IUpdateControlClient
+{
+    Task<UpdateStatusSnapshot> ReadStatusAsync(CancellationToken cancellationToken = default);
+    Task<string> RequestCheckAsync(CancellationToken cancellationToken = default);
+}
+
+public interface IIntegrationCredentialClient
+{
+    Task<string> SubmitAsync(
+        IReadOnlyDictionary<string, string> changes,
+        IReadOnlyCollection<string> clear,
+        CancellationToken cancellationToken = default);
 }

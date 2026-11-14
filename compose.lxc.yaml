@@ -12,6 +12,10 @@ services:
       MEDIA_ROOT: /app/data/media/movies
       DOWNLOAD_STAGING_ROOT: /app/data/staging
       APP_STATE_DIR: /app/data/state
+      APP_MAINTENANCE_REQUEST_PATH: /app/control/maintenance/maintenance-request.json
+      APP_MAINTENANCE_ACK_PATH: /app/control/ack/maintenance-ack.json
+      APP_CONTROL_INBOX: /app/control/inbox
+      APP_UPDATE_STATUS_PATH: /app/control/status/update-status.json
       HOME: /tmp
       FFPROBE_PATH: ffprobe
       REQUIRE_MEDIA_STORAGE_MARKERS: "true"
@@ -32,6 +36,28 @@ services:
       - type: bind
         source: ./state
         target: /app/data/state
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./control/maintenance
+        target: /app/control/maintenance
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./control/ack
+        target: /app/control/ack
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./control/inbox
+        target: /app/control/inbox
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./control/status
+        target: /app/control/status
+        read_only: true
         bind:
           create_host_path: false
     read_only: true

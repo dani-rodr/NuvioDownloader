@@ -14,17 +14,22 @@ public sealed class MaintenanceControlServiceTests
     public async Task ValidRequestClosesAdmissionUntilHelperRemovesIt()
     {
         var root = Path.Combine(Path.GetTempPath(), $"nuvio-maintenance-control-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(Path.Combine(root, "control"));
+        Directory.CreateDirectory(Path.Combine(root, "maintenance"));
+        Directory.CreateDirectory(Path.Combine(root, "ack"));
         using var loggerFactory = LoggerFactory.Create(_ => { });
         var gate = new MaintenanceGate();
         var service = new MaintenanceControlService(
             gate,
-            Options.Create(new MediaOptions { StateRoot = root }),
+            Options.Create(new NuvioDownloader.Infrastructure.Configuration.MaintenanceControlOptions
+            {
+                RequestPath = Path.Combine(root, "maintenance", "maintenance-request.json"),
+                AcknowledgmentPath = Path.Combine(root, "ack", "maintenance-ack.json")
+            }),
             new FakeEventLog(),
             loggerFactory.CreateLogger<MaintenanceControlService>());
         var requestId = Guid.NewGuid().ToString("N");
-        var requestPath = Path.Combine(root, "control", "maintenance-request.json");
-        var acknowledgmentPath = Path.Combine(root, "control", "maintenance-ack.json");
+        var requestPath = Path.Combine(root, "maintenance", "maintenance-request.json");
+        var acknowledgmentPath = Path.Combine(root, "ack", "maintenance-ack.json");
 
         try
         {

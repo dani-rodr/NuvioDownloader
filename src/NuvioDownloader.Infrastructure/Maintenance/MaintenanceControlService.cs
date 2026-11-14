@@ -11,15 +11,15 @@ namespace NuvioDownloader.Infrastructure.Maintenance;
 
 public sealed class MaintenanceControlService(
     IMaintenanceGate gate,
-    IOptions<MediaOptions> mediaOptions,
+    IOptions<MaintenanceControlOptions> controlOptions,
     IApplicationEventLog eventLog,
     ILogger<MaintenanceControlService> logger) : BackgroundService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private const int MaximumRequestBytes = 4096;
-    private string ControlDirectory => Path.Combine(Path.GetFullPath(mediaOptions.Value.StateRoot), "control");
-    private string RequestPath => Path.Combine(ControlDirectory, "maintenance-request.json");
-    private string AcknowledgmentPath => Path.Combine(ControlDirectory, "maintenance-ack.json");
+    private string ControlDirectory => Path.GetDirectoryName(controlOptions.Value.RequestPath)!;
+    private string RequestPath => controlOptions.Value.RequestPath;
+    private string AcknowledgmentPath => controlOptions.Value.AcknowledgmentPath;
     private string? _activeRequestId;
     private string? _lastState;
     private int? _lastActiveCount;
@@ -27,6 +27,7 @@ public sealed class MaintenanceControlService(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         Directory.CreateDirectory(ControlDirectory);
+        Directory.CreateDirectory(Path.GetDirectoryName(AcknowledgmentPath)!);
         try
         {
             while (!stoppingToken.IsCancellationRequested)
@@ -131,7 +132,9 @@ public sealed class MaintenanceControlService(
 
     private async Task WriteAcknowledgmentAsync(MaintenanceAcknowledgment acknowledgment, CancellationToken cancellationToken)
     {
-        var temporaryPath = Path.Combine(ControlDirectory, $".maintenance-ack-{Guid.NewGuid():N}.tmp");
+        var acknowledgmentDirectory = Path.GetDirectoryName(AcknowledgmentPath)!;
+        Directory.CreateDirectory(acknowledgmentDirectory);
+        var temporaryPath = Path.Combine(acknowledgmentDirectory, $".maintenance-ack-{Guid.NewGuid():N}.tmp");
         try
         {
             await using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true))

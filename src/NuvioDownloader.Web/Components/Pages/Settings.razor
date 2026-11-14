@@ -3,6 +3,9 @@
 @attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
 @inject IConfiguration Configuration
 @inject NuvioDownloader.Core.Settings.IApplicationSettingsStore SettingsStore
+@inject NuvioDownloader.Core.Settings.IUpdateControlClient UpdateControl
+@inject NuvioDownloader.Core.Settings.IIntegrationCredentialClient CredentialControl
+@inject NavigationManager Navigation
 
 <PageTitle>Settings</PageTitle>
 
@@ -15,40 +18,128 @@
         </div>
     </header>
 
-    <div class="alert alert-warning" role="alert">
-        Credential editing and update controls are not enabled yet. This deployment currently uses plain HTTP; configure trusted HTTPS before entering or changing credentials.
-    </div>
+    @if (!IsSecureAdminSession())
+    {
+        <div class="alert alert-warning" role="alert">
+            Credential changes are not accepted over HTTP. Open Settings through the trusted HTTPS Cloudflared hostname.
+        </div>
+    }
     <section class="card mb-3">
         <div class="card-body">
             <h2 class="h5">Credentials</h2>
-            <p>Nuvio, AIOStreams, Jellyfin, and Home Assistant credentials will be write-only here. Existing values are never displayed.</p>
+            <p>Values are write-only: existing secrets are never sent to the browser. Leave a field blank to preserve it; select its Clear box to remove it.</p>
             <ul class="list-unstyled mb-0">
-                <li>Nuvio: @Configured("NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY")</li>
+                <li>Nuvio email: @Configured("NUVIO_EMAIL") · password: @Configured("NUVIO_PASSWORD") · API key: @Configured("NUVIO_API_KEY")</li>
                 <li>AIOStreams: @Configured("AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD")</li>
-                <li>Jellyfin: @Configured("JELLYFIN_API_KEY")</li>
-                <li>Home Assistant: @Configured("HOME_ASSISTANT_API_KEY")</li>
+                <li>Jellyfin: @Configured("JELLYFIN_BASE_URL", "JELLYFIN_API_KEY")</li>
+                <li>Home Assistant: @Configured("HOME_ASSISTANT_BASE_URL", "HOME_ASSISTANT_API_KEY")</li>
             </ul>
-            <p class="small text-body-secondary mt-2 mb-0">Credential entry is unavailable until the restricted LXC configuration helper and maintenance drain are installed.</p>
+            @if (_status.CredentialEditorAvailable && IsSecureAdminSession())
+            {
+                <form class="mt-3" @onsubmit="SaveCredentialsAsync" @onsubmit:preventDefault>
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label" for="nuvio-email">Nuvio email</label>
+                            <input id="nuvio-email" class="form-control" type="email" autocomplete="off" @bind="_nuvioEmail" />
+                            <ClearField @bind-Value="_clearNuvioEmail" Label="Clear Nuvio email" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="nuvio-password">Nuvio password</label>
+                            <input id="nuvio-password" class="form-control" type="password" autocomplete="new-password" @bind="_nuvioPassword" />
+                            <ClearField @bind-Value="_clearNuvioPassword" Label="Clear Nuvio password" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="nuvio-api-key">Nuvio API key</label>
+                            <input id="nuvio-api-key" class="form-control" type="password" autocomplete="new-password" @bind="_nuvioApiKey" />
+                            <ClearField @bind-Value="_clearNuvioApiKey" Label="Clear Nuvio API key" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="aio-manifest">AIOStreams manifest URL (write-only)</label>
+                            <input id="aio-manifest" class="form-control" type="password" autocomplete="new-password" @bind="_aioManifestUrl" />
+                            <ClearField @bind-Value="_clearAioManifestUrl" Label="Clear AIOStreams manifest URL" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="aio-uuid">AIOStreams configuration UUID</label>
+                            <input id="aio-uuid" class="form-control" type="password" autocomplete="new-password" @bind="_aioUserUuid" />
+                            <ClearField @bind-Value="_clearAioUserUuid" Label="Clear AIOStreams UUID" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="aio-password">AIOStreams password</label>
+                            <input id="aio-password" class="form-control" type="password" autocomplete="new-password" @bind="_aioUserPassword" />
+                            <ClearField @bind-Value="_clearAioUserPassword" Label="Clear AIOStreams password" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="jellyfin-url">Jellyfin base URL</label>
+                            <input id="jellyfin-url" class="form-control" type="url" autocomplete="off" @bind="_jellyfinBaseUrl" />
+                            <ClearField @bind-Value="_clearJellyfinBaseUrl" Label="Clear Jellyfin base URL" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="jellyfin-key">Jellyfin API key</label>
+                            <input id="jellyfin-key" class="form-control" type="password" autocomplete="new-password" @bind="_jellyfinApiKey" />
+                            <ClearField @bind-Value="_clearJellyfinApiKey" Label="Clear Jellyfin API key" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="ha-url">Home Assistant base URL</label>
+                            <input id="ha-url" class="form-control" type="url" autocomplete="off" @bind="_homeAssistantBaseUrl" />
+                            <ClearField @bind-Value="_clearHomeAssistantBaseUrl" Label="Clear Home Assistant base URL" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="ha-key">Home Assistant API key</label>
+                            <input id="ha-key" class="form-control" type="password" autocomplete="new-password" @bind="_homeAssistantApiKey" />
+                            <ClearField @bind-Value="_clearHomeAssistantApiKey" Label="Clear Home Assistant API key" />
+                        </div>
+                    </div>
+                    <div class="mt-3 d-flex gap-2 align-items-center flex-wrap">
+                        <button class="btn btn-primary" type="submit" disabled="@(_savingCredentials || !IsSecureAdminSession())">@(_savingCredentials ? "Queueing…" : "Save credentials")</button>
+                        @if (_credentialMessage is not null)
+                        {
+                            <span role="status">@_credentialMessage</span>
+                        }
+                    </div>
+                    <p class="small text-body-secondary mt-2 mb-0">Changes are applied by the restricted LXC helper after active work drains. The app may restart when changes are applied.</p>
+                </form>
+            }
+            else
+            {
+                <p class="small text-body-secondary mt-2 mb-0">Credential entry is unavailable until the restricted LXC configuration helper is installed and the Settings session uses trusted HTTPS.</p>
+            }
         </div>
     </section>
     <section class="card">
         <div class="card-body">
             <h2 class="h5">Application updates</h2>
             <div class="form-check form-switch mb-3">
-                <input id="auto-updates" class="form-check-input" type="checkbox" checked="@_settings.AutomaticUpdatesEnabled" disabled />
+                <input id="auto-updates" class="form-check-input" type="checkbox" @bind="_automaticUpdatesEnabled" disabled="@(!_status.HelperAvailable || _settingsCorrupt)" />
                 <label class="form-check-label" for="auto-updates">Automatically apply updates (off by default)</label>
             </div>
             <div class="mb-3" style="max-width: 20rem">
                 <label class="form-label" for="update-frequency">Check frequency</label>
-                <select id="update-frequency" class="form-select" disabled>
-                    <option selected="@(_settings.UpdateFrequency == NuvioDownloader.Core.Settings.UpdateCheckFrequency.FifteenMinutes)">Every 15 minutes</option>
-                    <option selected="@(_settings.UpdateFrequency == NuvioDownloader.Core.Settings.UpdateCheckFrequency.Hourly)">Hourly</option>
-                    <option selected="@(_settings.UpdateFrequency == NuvioDownloader.Core.Settings.UpdateCheckFrequency.EverySixHours)">Every 6 hours</option>
-                    <option selected="@(_settings.UpdateFrequency == NuvioDownloader.Core.Settings.UpdateCheckFrequency.Daily)">Daily</option>
+                <select id="update-frequency" class="form-select" @bind="_updateFrequency" disabled="@(!_status.HelperAvailable)">
+                    <option value="FifteenMinutes">Every 15 minutes</option>
+                    <option value="Hourly">Hourly</option>
+                    <option value="EverySixHours">Every 6 hours</option>
+                    <option value="Daily">Daily</option>
                 </select>
             </div>
-            <button class="btn btn-outline-primary" disabled>Check for updates</button>
-            <p class="small text-body-secondary mt-2 mb-0">Update checks and application are unavailable until the safe LXC updater is installed.</p>
+            <div class="d-flex gap-2 flex-wrap">
+                <button class="btn btn-primary" @onclick="SaveUpdateSettingsAsync" disabled="@(!_status.HelperAvailable || _saving || _settingsCorrupt)">Save update preferences</button>
+                <button class="btn btn-outline-primary" @onclick="CheckForUpdatesAsync" disabled="@(!_status.HelperAvailable || _checking)">@(_checking ? "Requesting…" : "Check for updates")</button>
+                <button class="btn btn-outline-secondary" @onclick="RefreshStatusAsync" disabled="@_loadingStatus">Refresh status</button>
+            </div>
+            <p class="small mt-3 mb-1"><strong>Updater:</strong> @_status.Message</p>
+            @if (_status.LastCheckAt is not null)
+            {
+                <p class="small text-body-secondary mb-1">Last check: @_status.LastCheckAt.Value.ToLocalTime().ToString("g")</p>
+            }
+            @if (_status.AvailableDigest is not null)
+            {
+                <p class="small text-body-secondary mb-1">Available image digest: @_status.AvailableDigest</p>
+            }
+            @if (_statusMessage is not null)
+            {
+                <p class="small mt-2" role="status">@_statusMessage</p>
+            }
+            <p class="small text-body-secondary mt-2 mb-0">Application updates are independent of movie downloads. Checks never install anything by themselves; apply is allowed only when enabled and the safe helper confirms the app is idle.</p>
             @if (_settingsCorrupt)
             {
                 <p class="text-danger mt-2 mb-0">Saved update settings were invalid. Automatic updates are disabled and defaults are shown.</p>
@@ -59,15 +150,194 @@
 
 @code {
     private NuvioDownloader.Core.Settings.ApplicationSettings _settings = new();
+    private bool _automaticUpdatesEnabled;
+    private NuvioDownloader.Core.Settings.UpdateCheckFrequency _updateFrequency = NuvioDownloader.Core.Settings.UpdateCheckFrequency.FifteenMinutes;
+    private NuvioDownloader.Core.Settings.UpdateStatusSnapshot _status = new(false, false, "NotInstalled", "The LXC update helper is not installed or has not reported recently.", null, null);
     private bool _settingsCorrupt;
+    private bool _saving;
+    private bool _checking;
+    private bool _loadingStatus;
+    private string? _statusMessage;
+    private string? _credentialMessage;
+    private bool _savingCredentials;
+    private string? _nuvioEmail;
+    private string? _nuvioPassword;
+    private string? _nuvioApiKey;
+    private string? _aioManifestUrl;
+    private string? _aioUserUuid;
+    private string? _aioUserPassword;
+    private string? _jellyfinBaseUrl;
+    private string? _jellyfinApiKey;
+    private string? _homeAssistantBaseUrl;
+    private string? _homeAssistantApiKey;
+    private bool _clearNuvioEmail;
+    private bool _clearNuvioPassword;
+    private bool _clearNuvioApiKey;
+    private bool _clearAioManifestUrl;
+    private bool _clearAioUserUuid;
+    private bool _clearAioUserPassword;
+    private bool _clearJellyfinBaseUrl;
+    private bool _clearJellyfinApiKey;
+    private bool _clearHomeAssistantBaseUrl;
+    private bool _clearHomeAssistantApiKey;
 
     protected override async Task OnInitializedAsync()
     {
         var result = await SettingsStore.ReadAsync();
         _settings = result.Settings;
+        _automaticUpdatesEnabled = _settings.AutomaticUpdatesEnabled;
+        _updateFrequency = _settings.UpdateFrequency;
         _settingsCorrupt = result.IsCorrupt;
+        await RefreshStatusAsync();
     }
 
     private string Configured(params string[] keys) =>
         keys.All(key => !string.IsNullOrWhiteSpace(Configuration[key])) ? "Configured" : "Not configured";
+
+    private async Task SaveUpdateSettingsAsync()
+    {
+        if (!IsSecureAdminSession() || !_status.HelperAvailable || _settingsCorrupt)
+        {
+            return;
+        }
+
+        _saving = true;
+        _statusMessage = null;
+        try
+        {
+            _settings = new NuvioDownloader.Core.Settings.ApplicationSettings(1, _automaticUpdatesEnabled, _updateFrequency);
+            await SettingsStore.SaveAsync(_settings);
+            _statusMessage = "Update preferences saved.";
+            _settingsCorrupt = false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            _statusMessage = "Update preferences could not be saved.";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task CheckForUpdatesAsync()
+    {
+        if (!IsSecureAdminSession() || !_status.HelperAvailable)
+        {
+            return;
+        }
+
+        _checking = true;
+        _statusMessage = null;
+        try
+        {
+            await UpdateControl.RequestCheckAsync();
+            _statusMessage = "Update check requested. Refresh status in a few minutes.";
+        }
+        catch (InvalidOperationException exception)
+        {
+            _statusMessage = exception.Message;
+        }
+        finally
+        {
+            _checking = false;
+        }
+    }
+
+    private async Task SaveCredentialsAsync()
+    {
+        if (!IsSecureAdminSession() || !_status.CredentialEditorAvailable)
+        {
+            return;
+        }
+
+        var changes = new Dictionary<string, string>(StringComparer.Ordinal);
+        AddChange(changes, "NUVIO_EMAIL", _nuvioEmail);
+        AddChange(changes, "NUVIO_PASSWORD", _nuvioPassword);
+        AddChange(changes, "NUVIO_API_KEY", _nuvioApiKey);
+        AddChange(changes, "AIOSTREAMS_MANIFEST_URL", _aioManifestUrl);
+        AddChange(changes, "AIOSTREAMS_USER_UUID", _aioUserUuid);
+        AddChange(changes, "AIOSTREAMS_USER_PASSWORD", _aioUserPassword);
+        AddChange(changes, "JELLYFIN_BASE_URL", _jellyfinBaseUrl);
+        AddChange(changes, "JELLYFIN_API_KEY", _jellyfinApiKey);
+        AddChange(changes, "HOME_ASSISTANT_BASE_URL", _homeAssistantBaseUrl);
+        AddChange(changes, "HOME_ASSISTANT_API_KEY", _homeAssistantApiKey);
+
+        var clear = new List<string>();
+        AddClear(clear, _clearNuvioEmail, "NUVIO_EMAIL");
+        AddClear(clear, _clearNuvioPassword, "NUVIO_PASSWORD");
+        AddClear(clear, _clearNuvioApiKey, "NUVIO_API_KEY");
+        AddClear(clear, _clearAioManifestUrl, "AIOSTREAMS_MANIFEST_URL");
+        AddClear(clear, _clearAioUserUuid, "AIOSTREAMS_USER_UUID");
+        AddClear(clear, _clearAioUserPassword, "AIOSTREAMS_USER_PASSWORD");
+        AddClear(clear, _clearJellyfinBaseUrl, "JELLYFIN_BASE_URL");
+        AddClear(clear, _clearJellyfinApiKey, "JELLYFIN_API_KEY");
+        AddClear(clear, _clearHomeAssistantBaseUrl, "HOME_ASSISTANT_BASE_URL");
+        AddClear(clear, _clearHomeAssistantApiKey, "HOME_ASSISTANT_API_KEY");
+
+        if (clear.Any(changes.ContainsKey))
+        {
+            _credentialMessage = "For each field, enter a replacement value or select Clear, not both.";
+            return;
+        }
+
+        _savingCredentials = true;
+        _credentialMessage = null;
+        try
+        {
+            await CredentialControl.SubmitAsync(changes, clear);
+            ClearCredentialInputs();
+            _credentialMessage = "Credential change queued. It will apply after active work finishes.";
+        }
+        catch (InvalidOperationException exception)
+        {
+            _credentialMessage = exception.Message;
+        }
+        finally
+        {
+            _savingCredentials = false;
+        }
+    }
+
+    private async Task RefreshStatusAsync()
+    {
+        _loadingStatus = true;
+        try
+        {
+            _status = await UpdateControl.ReadStatusAsync();
+        }
+        finally
+        {
+            _loadingStatus = false;
+        }
+    }
+
+    private bool IsSecureAdminSession() => Navigation.Uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+    private static void AddChange(IDictionary<string, string> changes, string key, string? value)
+    {
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            changes.Add(key, value);
+        }
+    }
+
+    private static void AddClear(ICollection<string> clear, bool selected, string key)
+    {
+        if (selected)
+        {
+            clear.Add(key);
+        }
+    }
+
+    private void ClearCredentialInputs()
+    {
+        _nuvioEmail = _nuvioPassword = _nuvioApiKey = null;
+        _aioManifestUrl = _aioUserUuid = _aioUserPassword = null;
+        _jellyfinBaseUrl = _jellyfinApiKey = _homeAssistantBaseUrl = _homeAssistantApiKey = null;
+        _clearNuvioEmail = _clearNuvioPassword = _clearNuvioApiKey = false;
+        _clearAioManifestUrl = _clearAioUserUuid = _clearAioUserPassword = false;
+        _clearJellyfinBaseUrl = _clearJellyfinApiKey = false;
+        _clearHomeAssistantBaseUrl = _clearHomeAssistantApiKey = false;
+    }
 }

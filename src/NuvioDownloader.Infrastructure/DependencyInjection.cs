@@ -52,6 +52,16 @@ public static class DependencyInjection
             options.RequireStorageMarkers = ParseOptionalBool(configuration["REQUIRE_MEDIA_STORAGE_MARKERS"], "REQUIRE_MEDIA_STORAGE_MARKERS") ?? false;
             options.StorageId = configuration["MEDIA_STORAGE_ID"] ?? string.Empty;
         });
+        var stateRoot = Path.GetFullPath(configuration["APP_STATE_DIR"] ?? "./data/state");
+        services.Configure<MaintenanceControlOptions>(options =>
+        {
+            options.RequestPath = configuration["APP_MAINTENANCE_REQUEST_PATH"]
+                ?? Path.Combine(stateRoot, "control", "maintenance-request.json");
+            options.AcknowledgmentPath = configuration["APP_MAINTENANCE_ACK_PATH"]
+                ?? Path.Combine(stateRoot, "control", "maintenance-ack.json");
+            options.InboxPath = configuration["APP_CONTROL_INBOX"] ?? Path.Combine(stateRoot, "control", "inbox");
+            options.StatusPath = configuration["APP_UPDATE_STATUS_PATH"] ?? Path.Combine(stateRoot, "control", "update-status.json");
+        });
 
         services.AddHttpClient(NuvioApiClient.HttpClientName, client =>
         {
@@ -76,6 +86,8 @@ public static class DependencyInjection
             configuration["APP_STATE_DIR"] ?? "./data/state",
             provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<JsonlApplicationEventLog>>()));
         services.AddSingleton<IApplicationSettingsStore, JsonFileApplicationSettingsStore>();
+        services.AddSingleton<IUpdateControlClient, FileUpdateControlClient>();
+        services.AddSingleton<IIntegrationCredentialClient, FileIntegrationCredentialClient>();
         services.AddSingleton<DownloadCoordinator>();
         services.AddSingleton<IDownloadCoordinator>(provider => provider.GetRequiredService<DownloadCoordinator>());
         services.AddHostedService(provider => provider.GetRequiredService<DownloadCoordinator>());

@@ -48,7 +48,7 @@ jobs:
           fi
 
           changed_files="$(git diff --name-only "$BEFORE_SHA" "$CURRENT_SHA")"
-          if printf '%s\n' "$changed_files" | grep -Eq '^(src/|tests/|NuvioDownloader\.slnx$|global\.json$|Dockerfile$|\.dockerignore$|Directory\.Build\.|Directory\.Packages\.props$)'; then
+          if printf '%s\n' "$changed_files" | grep -Eq '^(src/|tests/NuvioDownloader\.Tests/|NuvioDownloader\.slnx$|global\.json$|Dockerfile$|\.dockerignore$|Directory\.Build\.|Directory\.Packages\.props$)'; then
             echo "image=true" >> "$GITHUB_OUTPUT"
           else
             echo "image=false" >> "$GITHUB_OUTPUT"
@@ -67,6 +67,15 @@ jobs:
 
       - name: Run tests
         run: dotnet test NuvioDownloader.slnx --configuration Release
+
+      - name: Build the web app
+        run: dotnet build src/NuvioDownloader.Web/NuvioDownloader.Web.csproj --configuration Release
+
+      - name: Test the LXC updater helper
+        run: python3 -m unittest tests/test_lxc_update_helper.py
+
+      - name: Check updater installer shell syntax
+        run: sh -n ops/lxc/install-update-helper.sh ops/lxc/provision-ghcr-read-credential.sh
 
   publish:
     if: github.event_name != 'pull_request' && (github.event_name != 'push' || needs.image-changes.outputs.image == 'true')
