@@ -224,16 +224,12 @@ public sealed class DownloadCoordinator(
             throw new HttpRequestException($"The selected source returned HTTP {(int)response.StatusCode}.", null, response.StatusCode);
         }
 
-        var totalBytes = response.Content.Headers.ContentLength ?? candidate.SizeBytes;
+        var responseLength = response.Content.Headers.ContentLength;
+        var totalBytes = responseLength ?? candidate.SizeBytes;
         var snapshot = await storage.GetSnapshotAsync(cancellationToken);
-        if (totalBytes is <= 0 || totalBytes > mediaOptions.Value.MaximumDownloadBytes)
+        if (responseLength is <= 0 || responseLength > mediaOptions.Value.MaximumDownloadBytes)
         {
             throw new IOException("The response has invalid or unsupported size information.");
-        }
-        if (candidate.SizeBytes is > 0 && response.Content.Headers.ContentLength is > 0
-            && candidate.SizeBytes != response.Content.Headers.ContentLength)
-        {
-            throw new IOException("The source size did not match its advertised metadata.");
         }
 
         if (totalBytes > 0 && snapshot.StagingAvailableBytes - totalBytes < mediaOptions.Value.MinimumFreeSpaceBytes)
@@ -268,7 +264,7 @@ public sealed class DownloadCoordinator(
                 }
 
                 received = checked(received + read);
-                if (received > mediaOptions.Value.MaximumDownloadBytes || received > totalBytes)
+                if (received > mediaOptions.Value.MaximumDownloadBytes || (responseLength is > 0 && received > responseLength))
                 {
                     throw new IOException("The source exceeded its advertised or configured maximum size.");
                 }
@@ -290,7 +286,7 @@ public sealed class DownloadCoordinator(
 
             await target.FlushAsync(cancellationToken);
         }
-        if (received == 0 || (totalBytes is > 0 && received != totalBytes))
+        if (received == 0 || (responseLength is > 0 && received != responseLength))
         {
             throw new IOException("The source ended before the advertised media size was received.");
         }
