@@ -31,14 +31,15 @@
 - [x] Add env-only administrator login credentials and reject login over untrusted HTTP.
 - [x] Add exact-IP, one-hop forwarded-header trust for the Cloudflared HTTPS origin; ignore spoofed headers from untrusted peers.
 - [x] Add versioned persistent update preferences with automatic updates defaulting off and fail-closed handling of corrupt settings.
-- [ ] Set `TRUSTED_PROXY_IPS=192.168.0.134` in the deployment `.env` and verify the Cloudflare Access-protected route; add the write-only integration credential editor and protected credential-to-env update path.
-- [ ] Add scheduled/manual image update checks, configurable frequency, opt-in idle-only application, and rollback.
+- [ ] Set `TRUSTED_PROXY_IPS=192.168.0.134` in the deployment `.env` and verify the Cloudflare Access-protected route.
+- [x] Add the HTTPS-only write-only integration credential editor and protected, allowlisted credential-to-env helper path; admin credentials remain excluded.
+- [x] Add scheduled/manual image update checks, configurable frequency, opt-in idle-only application, and rollback in the uninstalled LXC helper.
 - [x] Add in-process maintenance admission gate covering queued/in-flight downloads, source previews, and managed-file deletion.
 - [x] Add app-side atomic maintenance request/acknowledgment protocol and bounded expiry handling.
-- [ ] Add LXC root-helper control loop, env credential updates, and end-to-end update/rollback.
+- [x] Add the LXC root-helper control loop, env credential updates, bounded recovery, and fake-runner update/rollback tests.
 - [x] Add explicit source preview and estimated download-size column.
-- [ ] Add maintenance/drain protocol and least-privilege scheduled LXC updater; keep automatic updates off by default.
-- [ ] Complete tests and one coordinated rollout after trusted HTTPS/admin bootstrap is available.
+- [x] Add maintenance/drain protocol and least-privilege scheduled LXC updater; keep automatic updates off by default.
+- [ ] Complete a security review, validate helper behavior in the target LXC, and do one coordinated rollout after trusted HTTPS/admin bootstrap is available.
 
 ## Proxmox Docker LXC deployment
 

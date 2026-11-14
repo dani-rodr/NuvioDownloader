@@ -132,6 +132,18 @@ docker compose --file compose.lxc.yaml ps
 
 If the new image fails, restore the previous `IMAGE_TAG` and repeat those commands. Keep the previous image tag and local state; do not prune images until the update is verified. Job state is in memory, so replacing the container during a download interrupts that job.
 
+### Restricted update helper and credential changes
+
+The repository now contains an optional LXC-side helper (`ops/lxc/nuvio-downloader-update.py`) and systemd timer. **It is not installed or enabled in the current LXC.** Do not install it until the coordinated rollout is approved and trusted HTTPS, admin bootstrap, SSD markers, and the helper's filesystem permissions have been verified.
+
+When approved, copy the helper, `ops/lxc/systemd/nuvio-downloader-update.service`, `ops/lxc/systemd/nuvio-downloader-update.timer`, and `ops/lxc/install-update-helper.sh` into the LXC, then run the installer as root from the directory containing those files. It creates only the dedicated control directories and installs the fixed-path helper/service. Provision a separate GitHub credential with **read:packages only** using `ops/lxc/provision-ghcr-read-credential.sh`; the token is entered without terminal echo and stored root-only under `/opt/nuvio-downloader/control`. Do not reuse or expose the web app's permissions to Docker or the Docker socket.
+
+After helper status is healthy, Settings can save nonsecret update preferences and request a manual check. Automatic application remains off by default. When explicitly enabled, the root helper pins the discovered image digest, validates the SSD identity markers, closes admission through the app's expiring maintenance request, waits for a fresh idle acknowledgment, replaces the container, and verifies health plus a new-container idle acknowledgment. Failed readiness attempts roll back to the previous image. The timer checks every five minutes but honors the configured 15-minute, hourly, six-hour, or daily interval; it does not use webhooks.
+
+Integration credentials in Settings are write-only. Blank fields preserve existing values, and removal requires selecting the matching **Clear** box. The browser/app submits only allowlisted fields to the restricted helper; `ADMIN_USERNAME` and `ADMIN_PASSWORD` are never accepted by this path. Credential application drains work, preserves unrelated `.env` lines and mode `0600`, restarts the app, and verifies readiness. An interrupted credential transaction does not persist a plaintext backup; it fails closed for operator recovery, and the maintenance request expires rather than being renewed indefinitely.
+
+The helper is still a new, uninstalled feature and its tests use fake Docker responses. This does not replace the manual update procedure above until the full deployment review and a coordinated rollout are complete.
+
 Do not start deployments until the current SSD mount, markers, and ACLs have been verified from inside LXC 106. No Proxmox mount or firewall settings are changed by this repository.
 
 ### VS Code tasks and Ctrl+B
