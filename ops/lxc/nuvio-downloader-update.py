@@ -276,7 +276,28 @@ class UpdateHelper:
             candidate = line.strip()
             if DIGEST_PATTERN.fullmatch(candidate):
                 return candidate.rsplit("@", 1)[1]
-        return None
+
+        # Some Docker/overlay2 versions omit RepoDigests from an image ID even when
+        # the running container was created from a digest-pinned image reference.
+        # Recover the pin only when that exact container-config reference still
+        # resolves locally to the running image ID.
+        configured_reference = self._docker(
+            ["inspect", "--format", "{{.Config.Image}}", CONTAINER], capture=True
+        ).strip()
+        match = re.fullmatch(
+            rf"{re.escape(IMAGE)}:(latest@sha256:[0-9a-f]{{64}})", configured_reference
+        )
+        if match is None or not DIGEST_PIN_PATTERN.fullmatch(match.group(1)):
+            return None
+        try:
+            referenced_image_id = self._docker(
+                ["image", "inspect", configured_reference, "--format", "{{.Id}}"], capture=True
+            ).strip()
+        except HelperFailure:
+            return None
+        if referenced_image_id != image_id:
+            return None
+        return match.group(1).rsplit("@", 1)[1]
 
     def _apply_update(
         self,

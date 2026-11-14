@@ -20,6 +20,7 @@ class FakeRunner:
     def __init__(self):
         self.calls = []
         self.omit_running_digest = False
+        self.configured_image_reference = "ghcr.io/dani-rodr/nuviodownloader:latest"
 
     def __call__(self, args, **kwargs):
         self.calls.append((args, kwargs))
@@ -34,12 +35,18 @@ class FakeRunner:
                     digest = "b" * 64
                 stdout = f"ghcr.io/dani-rodr/nuviodownloader@sha256:{digest}\n" if digest else ""
             elif "{{.Id}}" == template:
-                stdout = "sha256:new-image-id\n"
+                stdout = "sha256:old-image-id\n" if "@sha256:" + "b" * 64 in args[3] else "sha256:new-image-id\n"
             else:
                 stdout = ""
             return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
         if args[:2] == ["docker", "inspect"] and "{{.Image}}" in args:
             return subprocess.CompletedProcess(args, 0, stdout="sha256:old-image-id\n", stderr="")
+        if args[:2] == ["docker", "inspect"] and "{{.Config.Image}}" in args:
+            return subprocess.CompletedProcess(
+                args, 0,
+                stdout=self.configured_image_reference + "\n",
+                stderr="",
+            )
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
 
@@ -99,6 +106,15 @@ class UpdateHelperTests(unittest.TestCase):
         self.assertEqual("RollbackReferenceUnavailable", status["status"])
         self.assertEqual("sha-previous", self.read_env()["IMAGE_TAG"])
         self.assertFalse((self.root / "control" / "maintenance" / "maintenance-request.json").exists())
+
+    def test_running_digest_uses_container_config_pin_when_docker_omits_repo_digests(self):
+        self.runner.omit_running_digest = True
+        self.runner.configured_image_reference += "@sha256:" + "b" * 64
+        self.helper._replace_env_value("IMAGE_TAG", "latest@sha256:" + "b" * 64)
+
+        digest = self.helper._running_digest("sha256:old-image-id")
+
+        self.assertEqual("sha256:" + "b" * 64, digest)
 
     def test_corrupt_settings_fail_closed_to_auto_update_off(self):
         (self.root / "state" / "app-settings.json").write_text("{bad", encoding="utf-8")
