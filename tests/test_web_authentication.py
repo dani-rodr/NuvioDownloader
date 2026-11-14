@@ -33,7 +33,7 @@ class WebApp:
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             self.port = listener.getsockname()[1]
-        self.temp_root = tempfile.TemporaryDirectory(prefix="nuvio-auth-http-", dir="/tmp/opencode")
+        self.temp_root = tempfile.TemporaryDirectory(prefix="nuvio-auth-http-")
         self.root = Path(self.temp_root.name)
         environment = os.environ.copy()
         environment.pop("ADMIN_USERNAME", None)
