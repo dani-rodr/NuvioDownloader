@@ -90,6 +90,7 @@ app.UseForwardedHeaders();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseAntiforgery();
 
 app.MapGet("/health/live", () => Results.Ok(new { status = "Healthy" })).AllowAnonymous();
 app.MapGet("/health/ready", async (IManagedMovieStorage storage, CancellationToken cancellationToken) =>

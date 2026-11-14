@@ -164,29 +164,36 @@ class WebAuthenticationSmokeTests(unittest.TestCase):
         set_cookies = [value for key, value in login_response.getheaders() if key.lower() == "set-cookie"]
         self.assertTrue(any("secure" in value.lower() for value in set_cookies))
 
+        nav_logout_form = None
+        nav_logout_cookies = dict(auth_cookies)
         for path in ("/", "/settings", "/logs"):
             with self.subTest(authenticated_path=path):
-                status, _, body = app.request("GET", path, {"X-Forwarded-Proto": "https", "Cookie": auth_cookie_header})
+                status, page_response, body = app.request("GET", path, {"X-Forwarded-Proto": "https", "Cookie": auth_cookie_header})
                 self.assertEqual(200, status)
                 if path == "/":
                     self.assertIn(b"Movies", body)
+                    self.assertIn(b"Sign out", body)
+                    self.assertIn(b'name="__RequestVerificationToken"', body)
+                    self.assertGreaterEqual(body.count(b'<!--Blazor:{"type":"server"'), 2)
+                    nav_logout_form = self.parse_form(body)
+                    nav_logout_cookies.update(self.cookies(page_response))
 
         self.assertEqual(426, app.request("GET", "/admin/logout", {"Cookie": auth_cookie_header})[0])
         status, logout_response, logout_page = app.request(
             "GET", "/admin/logout", {"X-Forwarded-Proto": "https", "Cookie": auth_cookie_header}
         )
         self.assertEqual(200, status)
-        logout_form = self.parse_form(logout_page)
-        logout_cookies = dict(auth_cookies)
-        logout_cookies.update(self.cookies(logout_response))
+        self.assertIn(b"__RequestVerificationToken", logout_page)
+        self.assertEqual(200, app.request("GET", "/", {"X-Forwarded-Proto": "https", "Cookie": auth_cookie_header})[0])
+        self.assertIsNotNone(nav_logout_form)
         status, logout_response, _ = app.request(
             "POST", "/admin/logout",
             {
                 "X-Forwarded-Proto": "https",
                 "Content-Type": "application/x-www-form-urlencoded",
-                "Cookie": self.cookie_header(logout_cookies),
+                "Cookie": self.cookie_header(nav_logout_cookies),
             },
-            urlencode({"__RequestVerificationToken": logout_form["__RequestVerificationToken"]}),
+            urlencode({"__RequestVerificationToken": nav_logout_form["__RequestVerificationToken"]}),
         )
         self.assertEqual(302, status)
         self.assertEqual("/admin/login", logout_response.getheader("Location"))
