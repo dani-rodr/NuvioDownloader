@@ -79,6 +79,7 @@ public static class DependencyInjection
         services.AddSingleton<DownloadCoordinator>();
         services.AddSingleton<IDownloadCoordinator>(provider => provider.GetRequiredService<DownloadCoordinator>());
         services.AddHostedService(provider => provider.GetRequiredService<DownloadCoordinator>());
+        services.AddHostedService<MaintenanceControlService>();
 
         return services;
     }
