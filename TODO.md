@@ -28,7 +28,8 @@
 - [x] Reserve optional Jellyfin/Home Assistant credentials and env-only administrator login settings; no new integrations enabled.
 - [x] Add bounded redacted structured application events and Logs view.
 - [x] Rename the library page to Movies and add Settings/Logs navigation.
-- [ ] Add HTTPS-only administrator login, write-only integration credential editor, and protected credential-to-env update path.
+- [x] Add env-only administrator login credentials and reject login over untrusted HTTP.
+- [ ] Add HTTPS deployment, write-only integration credential editor, and protected credential-to-env update path.
 - [ ] Add scheduled/manual image update checks, configurable frequency, opt-in idle-only application, and rollback.
 - [x] Add explicit source preview and estimated download-size column.
 - [ ] Add maintenance/drain protocol and least-privilege scheduled LXC updater; keep automatic updates off by default.

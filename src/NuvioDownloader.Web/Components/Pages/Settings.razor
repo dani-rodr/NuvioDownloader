@@ -1,5 +1,6 @@
 @page "/settings"
 @rendermode InteractiveServer
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
 
 <PageTitle>Settings</PageTitle>
 
@@ -13,7 +14,7 @@
     </header>
 
     <div class="alert alert-warning" role="alert">
-        Settings are not enabled yet. This service currently uses plain HTTP; credential entry and administrative changes must wait until trusted HTTPS or a secure tunnel and administrator authentication are configured.
+        Credential editing and update controls are not enabled yet. This deployment currently uses plain HTTP; configure trusted HTTPS before entering or changing credentials.
     </div>
     <section class="card mb-3">
         <div class="card-body">

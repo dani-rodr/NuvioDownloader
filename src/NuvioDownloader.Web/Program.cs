@@ -3,6 +3,15 @@ using NuvioDownloader.Web.Configuration;
 using NuvioDownloader.Application.Movies;
 using NuvioDownloader.Infrastructure;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.RateLimiting;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Threading.RateLimiting;
 using NuvioDownloader.Core.Abstractions;
 
 LocalDotEnv.Load();
@@ -15,6 +24,32 @@ builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
 // Add services to the container.
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
+builder.Services.AddCascadingAuthenticationState();
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = "NuvioDownloader.Admin";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.IsEssential = true;
+        options.Cookie.SameSite = SameSiteMode.Strict;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+        options.ExpireTimeSpan = TimeSpan.FromHours(8);
+        options.SlidingExpiration = false;
+        options.LoginPath = "/admin/login";
+        options.AccessDeniedPath = "/admin/login";
+    });
+builder.Services.AddAuthorization();
+builder.Services.AddAntiforgery();
+builder.Services.AddRateLimiter(options =>
+{
+    options.AddFixedWindowLimiter("admin-login", limiter =>
+    {
+        limiter.PermitLimit = 5;
+        limiter.Window = TimeSpan.FromMinutes(1);
+        limiter.QueueLimit = 0;
+        limiter.AutoReplenishment = true;
+    });
+});
 builder.Services.AddNuvioDownloaderInfrastructure(builder.Configuration);
 builder.Services.AddScoped<MovieLibraryService>();
 
@@ -24,6 +59,10 @@ Directory.CreateDirectory(dataProtectionKeys);
 builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeys));
 
 var app = builder.Build();
+
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.MapGet("/health/live", () => Results.Ok(new { status = "Healthy" }));
 app.MapGet("/health/ready", async (IManagedMovieStorage storage, CancellationToken cancellationToken) =>
@@ -43,6 +82,74 @@ app.MapGet("/health/ready", async (IManagedMovieStorage storage, CancellationTok
     }
 });
 
+app.MapGet("/admin/login", (HttpContext context, IAntiforgery antiforgery) =>
+{
+    if (!context.Request.IsHttps)
+    {
+        return Results.StatusCode(StatusCodes.Status426UpgradeRequired);
+    }
+
+    context.Response.Headers.CacheControl = "no-store";
+    var tokens = antiforgery.GetAndStoreTokens(context);
+    var encodedToken = HtmlEncoder.Default.Encode(tokens.RequestToken ?? string.Empty);
+    const string error = "<p role=\"alert\">Sign-in failed. Check the configured credentials and try again.</p>";
+    var errorMessage = context.Request.Query.ContainsKey("invalid") ? error : string.Empty;
+    var html = $"""
+        <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>Administrator sign-in</title><body><main><h1>Administrator sign-in</h1>{errorMessage}
+        <form method="post" action="/admin/login">
+        <input type="hidden" name="__RequestVerificationToken" value="{encodedToken}">
+        <label>Username <input name="username" autocomplete="username" required></label>
+        <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+        <button type="submit">Sign in</button></form></main></body></html>
+        """;
+    return Results.Content(html, "text/html; charset=utf-8");
+});
+
+app.MapPost("/admin/login", async (
+    HttpContext context,
+    IConfiguration configuration,
+    IAntiforgery antiforgery,
+    CancellationToken cancellationToken) =>
+{
+    if (!context.Request.IsHttps)
+    {
+        return Results.StatusCode(StatusCodes.Status426UpgradeRequired);
+    }
+    if (!context.Request.HasFormContentType || context.Request.ContentLength is > 8192)
+    {
+        return Results.BadRequest();
+    }
+
+    try
+    {
+        await antiforgery.ValidateRequestAsync(context);
+    }
+    catch (AntiforgeryValidationException)
+    {
+        return Results.BadRequest();
+    }
+
+    var form = await context.Request.ReadFormAsync(cancellationToken);
+    var expectedUsername = configuration["ADMIN_USERNAME"] ?? string.Empty;
+    var expectedPassword = configuration["ADMIN_PASSWORD"] ?? string.Empty;
+    if (string.IsNullOrWhiteSpace(expectedUsername)
+        || string.IsNullOrEmpty(expectedPassword)
+        || !FixedTimeEquals(form["username"].ToString(), expectedUsername)
+        || !FixedTimeEquals(form["password"].ToString(), expectedPassword))
+    {
+        return Results.Redirect("/admin/login?invalid=1");
+    }
+
+    var identity = new ClaimsIdentity([new Claim(ClaimTypes.Name, "Administrator"), new Claim(ClaimTypes.Role, "Administrator")], CookieAuthenticationDefaults.AuthenticationScheme);
+    await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity), new AuthenticationProperties
+    {
+        IsPersistent = false,
+        AllowRefresh = false
+    });
+    return Results.Redirect("/settings");
+}).RequireRateLimiting("admin-login");
+
 // Configure the HTTP request pipeline.
 if (!app.Environment.IsDevelopment())
 {
@@ -58,3 +165,10 @@ app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
 app.Run();
+
+static bool FixedTimeEquals(string candidate, string configured)
+{
+    var candidateHash = SHA256.HashData(Encoding.UTF8.GetBytes(candidate));
+    var configuredHash = SHA256.HashData(Encoding.UTF8.GetBytes(configured));
+    return CryptographicOperations.FixedTimeEquals(candidateHash, configuredHash);
+}

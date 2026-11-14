@@ -94,7 +94,7 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-Edit `.env` and set the integration credentials, `IMAGE_TAG` to the full SHA tag from the successful Actions run, and `MEDIA_STORAGE_ID` to the exact ID printed on Proxmox. `LXC_HOST_PORT=80` publishes the app on the default HTTP port. Keep `BIND_ADDRESS=0.0.0.0` only if the LXC firewall restricts port 80 to your trusted LAN; the app currently has no login and must not be exposed to the internet.
+Edit `.env` and set the integration credentials, `IMAGE_TAG` to the full SHA tag from the successful Actions run, and `MEDIA_STORAGE_ID` to the exact ID printed on Proxmox. `LXC_HOST_PORT=80` publishes the app on the default HTTP port. Keep `BIND_ADDRESS=0.0.0.0` only if the LXC firewall restricts port 80 to your trusted LAN; Movies and Logs remain available without sign-in, and the app must not be exposed to the internet. Administrator sign-in and Settings reject plain HTTP; configure trusted HTTPS before sending credentials.
 
 Create a GitHub classic personal access token with **read:packages** permission. Enter it at the prompt (do not put it in shell history or `.env`) and authenticate the LXC’s Docker client:
 
@@ -144,7 +144,7 @@ This workspace task also sets **Ctrl+B** as your personal VS Code shortcut for *
 - The app stores its managed-file registry under `APP_STATE_DIR`. Delete-local is available only for files in that registry; it does not unsave items from Nuvio.
 - Download job progress is currently in memory; a process restart stops active jobs. Managed-file records persist locally as JSON.
 - No Nuvio library modifications, automatic deletion, eviction, Jellyfin API request, or Home Assistant API request is performed.
-- The UI is intended for trusted local testing only; it does not yet implement user authentication.
+- Movies and Logs are available without sign-in; Settings requires the env-configured administrator login over HTTPS. The current LXC deployment is HTTP-only, so login and Settings are unavailable there until trusted HTTPS is configured.
 
 ## Folder structure
 

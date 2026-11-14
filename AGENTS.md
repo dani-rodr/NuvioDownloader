@@ -35,4 +35,16 @@ Build a C# Blazor application for manually managing saved **movies only** from t
 ## Repository conventions
 
 - Update `TODO.md` as milestones are completed or priorities change.
-- Automatic Nuvio reconciliation, eviction, Jellyfin refresh, Home Assistant calls, and automatic container replacement remain future work unless explicitly pulled into scope.
+- Keep `AGENTS.md` current when project priorities, safety boundaries, or operational decisions change; never put credential values in it.
+
+## Movies, Settings, Logs, and updates
+
+- The visible library label is **Movies**. Source-size lookup must be explicit per movie, cached briefly, and must never download media. A preview is an estimate; the worker re-resolves and revalidates the selected source when the user starts a download.
+- Application event logs must be bounded, structured, and redacted. Never persist raw exceptions, request/response bodies, credentials, configured addon URLs, signed URLs, or response headers. Avoid per-progress and repetitive health-poll events.
+- Optional Jellyfin/Home Assistant environment entries are inert placeholders until those integrations are separately implemented and approved; do not make API calls merely because credentials exist.
+- Administrator credentials are configured only through local `.env` using `ADMIN_USERNAME` and `ADMIN_PASSWORD`. Never read values into chat/output, display or edit them in the UI, or log them. Login and any credential-submission UI must reject plain HTTP; only enable secrets over verified trusted HTTPS. Do not add default credentials.
+- Integration credential editing must use a narrowly scoped, audited LXC helper/control channel; do not give the web container root, Docker socket access, or unrestricted write access to the deployment `.env`. Preserve unrelated values and mode `0600` when applying changes.
+- Application auto-updates are distinct from movie downloads and must remain off by default. Update checks are scheduled or explicitly manual only (no webhook/event trigger in current scope). Container replacement must happen outside the web process, only after atomic maintenance drain/idle confirmation, use a fixed trusted image by digest, verify readiness, and retain rollback. Never kill an active movie operation to meet an update deadline.
+- Do not deploy feature work to LXC 106 until focused tests, security review, and one coordinated final rollout; preserve the existing HTTP/LAN-only restriction until trusted HTTPS is configured. No changes to other LXCs, shared storage permissions, or the Proxmox host without explicit approval.
+
+- Automatic Nuvio reconciliation, eviction, Jellyfin refresh, and Home Assistant calls remain future work unless explicitly pulled into scope.
