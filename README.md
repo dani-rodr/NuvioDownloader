@@ -144,6 +144,8 @@ Integration credentials in Settings are write-only. Blank fields preserve existi
 
 Release B's coordinated replacement succeeded: the app is healthy at the pinned digest, a fresh post-start idle acknowledgment was verified, all four control mounts and UID 1000 access were checked, and the helper reports `UpToDate` with automatic updates on. The timer is active. User-requested jobs restart from byte zero after cached-source re-resolution following an update or rollback; no byte-range continuation is implemented or promised.
 
+The initial source-size scan was deployed from commit `fe505d3b2139d5cfa76d318137555a41fb49af15` at image digest `sha256:67518fde414b8a861f0e943504a7eda6fd24bffbe8cc090577525f3c65b8c37e`. The previous revision's initializer was tested against an isolated database carrying the additive migration-history row before rollout. A restricted online backup of the production SQLite cache was verified before migration; post-deployment readiness, migration version, scan outcomes, fresh idle acknowledgment, and updater-timer restoration were confirmed.
+
 Do not start deployments until the current SSD mount, markers, and ACLs have been verified from inside LXC 106. No Proxmox mount or firewall settings are changed by this repository.
 
 ### VS Code tasks and Ctrl+B
