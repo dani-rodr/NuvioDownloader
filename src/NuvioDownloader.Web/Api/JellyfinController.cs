@@ -6,9 +6,7 @@ using NuvioDownloader.Infrastructure.Configuration;
 namespace NuvioDownloader.Web.Api;
 
 [ApiController, Authorize(Roles = "Administrator"), Route("api/v1/jellyfin")]
-public sealed class JellyfinController(IJellyfinLibrary jellyfin, IJellyfinConfigurationStore configurationStore,
-    NuvioDownloader.Core.Abstractions.IManagedMovieStorage storage,
-    NuvioDownloader.Core.Abstractions.IDownloadCoordinator downloads) : ControllerBase
+public sealed class JellyfinController(IJellyfinLibrary jellyfin, IJellyfinConfigurationStore configurationStore) : ControllerBase
 {
     [HttpGet("status")]
     public async Task<IActionResult> Status(CancellationToken ct)
@@ -73,20 +71,6 @@ public sealed class JellyfinController(IJellyfinLibrary jellyfin, IJellyfinConfi
         catch (HttpRequestException) { return NotFound(); }
     }
 
-    [HttpDelete("items/{contentId}/{itemId}")]
-    public async Task<IActionResult> DeleteMovie(string contentId, string itemId, CancellationToken ct)
-    {
-        try { await storage.GetSnapshotAsync(ct); }
-        catch (NuvioDownloader.Core.Storage.StorageUnavailableException) { return Conflict(new { status = "NotDeleted", reason = "storage-unavailable" }); }
-        if (downloads.GetJobs().Any(job => string.Equals(job.ContentId, contentId, StringComparison.OrdinalIgnoreCase)
-            && job.Status is NuvioDownloader.Core.Downloads.DownloadStatus.Queued or NuvioDownloader.Core.Downloads.DownloadStatus.Searching
-                or NuvioDownloader.Core.Downloads.DownloadStatus.Downloading or NuvioDownloader.Core.Downloads.DownloadStatus.Validating
-                or NuvioDownloader.Core.Downloads.DownloadStatus.Paused))
-            return Conflict(new { status = "NotDeleted", reason = "download-active" });
-        var result = await jellyfin.DeleteMovieAsync(contentId, itemId, ct);
-        return result.Succeeded ? Ok(new { status = result.SyncSucceeded ? "Deleted" : "DeletedSyncPending" })
-            : Conflict(new { status = "NotDeleted", reason = result.SafeError });
-    }
 }
 
 public sealed record JellyfinConfigurationInput(string BaseUrl, string ApiKey);

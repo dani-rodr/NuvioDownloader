@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using NuvioDownloader.Application.Movies;
 using NuvioDownloader.Core.Abstractions;
+using NuvioDownloader.Core.Jellyfin;
 
 namespace NuvioDownloader.Web.Api;
 
@@ -11,7 +12,8 @@ public sealed class MoviesController(
     IManagedMovieStorage storage,
     ISourceSizeEstimateStore estimates,
     IMovieSourcePreviewService previews,
-    IDownloadCoordinator downloads) : ControllerBase
+    IDownloadCoordinator downloads,
+    IJellyfinLibrary jellyfin) : ControllerBase
 {
     [HttpGet("movies")]
     public async Task<IActionResult> List([FromQuery] int? offset, [FromQuery] int? limit, [FromQuery] string? search, [FromQuery] bool? savedOnly, CancellationToken ct)
@@ -59,7 +61,15 @@ public sealed class MoviesController(
 
     [HttpDelete("movies/{contentId}/managed-file")]
     public async Task<IActionResult> DeleteManagedFile(string contentId, CancellationToken ct)
-    { await storage.DeleteManagedMovieAsync(contentId, ct); return NoContent(); }
+    {
+        var item = (await movies.GetMoviesAsync(ct)).SingleOrDefault(movie =>
+            movie.Movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase));
+        if (item?.ManagedFile is null) return NotFound();
+        await storage.DeleteManagedMovieAsync(item.ManagedFile.ContentId, ct);
+        var sync = await jellyfin.ScanAndSyncAsync(ct);
+        return Ok(new { status = "Deleted", jellyfinSyncSucceeded = sync.Succeeded,
+            jellyfinMovieCount = sync.MovieCount, jellyfinSyncError = sync.Succeeded ? null : sync.SafeError });
+    }
 
     [HttpGet("downloads")]
     public IActionResult Downloads() => Ok(downloads.GetJobs());
@@ -92,15 +102,29 @@ public sealed class MoviesController(
                 var item = current.SingleOrDefault(movie => movie.Movie.ContentId.Equals(id, StringComparison.OrdinalIgnoreCase));
                 if (item is null || (input.Action == "download" && !item.IsSaved)) return null;
                 return new BulkMovieTarget(id, item.Movie, item.ManagedFile is not null, item.IsDownloaded);
-            }, id => statuses.GetValueOrDefault(id), downloads.QueueAsync, storage.DeleteManagedMovieAsync, ct);
+            }, id =>
+            {
+                var item = current.SingleOrDefault(movie => movie.Movie.ContentId.Equals(id, StringComparison.OrdinalIgnoreCase));
+                return statuses.GetValueOrDefault(item?.ManagedFile?.ContentId ?? id);
+            }, downloads.QueueAsync,
+            async (id, token) =>
+            {
+                var item = current.SingleOrDefault(movie => movie.Movie.ContentId.Equals(id, StringComparison.OrdinalIgnoreCase));
+                if (item?.ManagedFile is null) throw new InvalidOperationException("Movie has no app-managed registry entry.");
+                await storage.DeleteManagedMovieAsync(item.ManagedFile.ContentId, token);
+            }, ct);
         var succeeded = result.SucceededContentIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var failures = result.Failures.ToDictionary(item => item.ContentId, item => item.Error, StringComparer.OrdinalIgnoreCase);
+        JellyfinSyncResult? jellyfinSync = null;
+        if (input.Action == "delete-managed" && succeeded.Count > 0)
+            jellyfinSync = await jellyfin.ScanAndSyncAsync(ct);
         var items = input.ContentIds.Select(id => succeeded.Contains(id)
             ? new { contentId = id, status = "Accepted", reason = (string?)null }
             : failures.TryGetValue(id, out var error)
                 ? new { contentId = id, status = "Failed", reason = (string?)(error is IOException ? "StorageUnavailable" : "OperationRejected") }
                 : new { contentId = id, status = "Skipped", reason = (string?)(input.Action == "download" ? "NotSavedOrIneligible" : "NotManagedOrIneligible") });
-        return Ok(new { action = input.Action, items });
+        return Ok(new { action = input.Action, items,
+            jellyfinSync = jellyfinSync is null ? null : new { jellyfinSync.Succeeded, jellyfinSync.MovieCount, jellyfinSync.SafeError } });
     }
 
     private static object? SafeManagedFile(NuvioDownloader.Core.Movies.ManagedMovieFile? file) => file is null ? null : new { file.ContentId, file.Title, file.FileName, file.SizeBytes, file.DownloadedAt, file.IsPresent };

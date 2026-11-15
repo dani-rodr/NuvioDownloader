@@ -13,3 +13,7 @@ public sealed record StorageSnapshot(
     long StagingTotalBytes,
     long StagingAvailableBytes,
     bool StagingSharesMediaFilesystem);
+
+public sealed record MovieDeletionPlan(string Token, bool DeletesFolder, IReadOnlyList<string> FileNames);
+
+public sealed record MovieDeletionResult(bool Succeeded, IReadOnlyList<string> DeletedFileNames, bool DeletedFolder, string? SafeError);

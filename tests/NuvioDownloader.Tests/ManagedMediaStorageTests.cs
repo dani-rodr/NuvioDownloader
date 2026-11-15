@@ -91,6 +91,170 @@ public sealed class ManagedMediaStorageTests
     }
 
     [Fact]
+    public async Task PreviewDeletion_InSharedMediaRootListsOnlyMovieAndBoundSidecars()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var fixture = await CreateStorageFixtureAsync(root);
+            var media = Path.Combine(root, "media");
+            Directory.CreateDirectory(media);
+            var video = Path.Combine(media, "Managed Film [tt2468101].mkv");
+            var subtitle = Path.Combine(media, "Managed Film [tt2468101].en.srt");
+            var poster = Path.Combine(media, "Managed Film [tt2468101]-poster.jpg");
+            var genericPoster = Path.Combine(media, "poster.jpg");
+            var otherMovie = Path.Combine(media, "Another Film.mkv");
+            await File.WriteAllTextAsync(video, "managed video");
+            await File.WriteAllTextAsync(subtitle, "subtitle");
+            await File.WriteAllTextAsync(poster, "artwork");
+            await File.WriteAllTextAsync(genericPoster, "shared poster");
+            await File.WriteAllTextAsync(otherMovie, "other movie");
+            await fixture.Registry.WriteAsync([Record("tt2468101", video)]);
+
+            var plan = await fixture.Storage.PreviewManagedMovieDeletionAsync("tt2468101");
+
+            Assert.False(plan.DeletesFolder);
+            Assert.Equal(new[] { Path.GetFileName(video), Path.GetFileName(poster), Path.GetFileName(subtitle) }
+                .Order(StringComparer.Ordinal), plan.FileNames);
+            var result = await fixture.Storage.DeleteManagedMovieAsync("tt2468101", plan.Token);
+
+            Assert.True(result.Succeeded);
+            Assert.False(File.Exists(video));
+            Assert.False(File.Exists(subtitle));
+            Assert.False(File.Exists(poster));
+            Assert.True(File.Exists(genericPoster));
+            Assert.True(File.Exists(otherMovie));
+            Assert.Empty(await fixture.Storage.GetManagedMoviesAsync());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PreviewDeletion_DedicatedMovieFolderListsAndDeletesAllContents()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var fixture = await CreateStorageFixtureAsync(root);
+            var folder = Path.Combine(root, "media", "Managed Film");
+            Directory.CreateDirectory(folder);
+            var video = Path.Combine(folder, "movie.mkv");
+            var subtitle = Path.Combine(folder, "movie.en.srt");
+            var metadata = Path.Combine(folder, "movie.nfo");
+            var attachment = Path.Combine(folder, "associated-extra.bin");
+            await File.WriteAllTextAsync(video, "video");
+            await File.WriteAllTextAsync(subtitle, "subtitle");
+            await File.WriteAllTextAsync(metadata, "metadata");
+            await File.WriteAllTextAsync(attachment, "folder content covered by confirmation");
+            await fixture.Registry.WriteAsync([Record("tt1357911", video)]);
+
+            var plan = await fixture.Storage.PreviewManagedMovieDeletionAsync("tt1357911");
+
+            Assert.True(plan.DeletesFolder);
+            Assert.Equal(4, plan.FileNames.Count);
+            var result = await fixture.Storage.DeleteManagedMovieAsync("tt1357911", plan.Token);
+
+            Assert.True(result.DeletedFolder);
+            Assert.False(Directory.Exists(folder));
+            Assert.Empty(await fixture.Storage.GetManagedMoviesAsync());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ConfirmedDeletion_RefusesWhenAssociatedFileChanges()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var fixture = await CreateStorageFixtureAsync(root);
+            var media = Path.Combine(root, "media");
+            Directory.CreateDirectory(media);
+            var video = Path.Combine(media, "Managed Film [tt1122334].mkv");
+            var subtitle = Path.Combine(media, "Managed Film [tt1122334].srt");
+            await File.WriteAllTextAsync(video, "managed video");
+            await File.WriteAllTextAsync(subtitle, "before");
+            await fixture.Registry.WriteAsync([Record("tt1122334", video)]);
+            var plan = await fixture.Storage.PreviewManagedMovieDeletionAsync("tt1122334");
+            await File.WriteAllTextAsync(subtitle, "changed after preview");
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                fixture.Storage.DeleteManagedMovieAsync("tt1122334", plan.Token));
+
+            Assert.True(File.Exists(video));
+            Assert.True(File.Exists(subtitle));
+            Assert.Single(await fixture.Storage.GetManagedMoviesAsync());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PreviewDeletion_RefusesSymlinkInDedicatedMovieFolder()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = CreateTestRoot();
+        try
+        {
+            var fixture = await CreateStorageFixtureAsync(root);
+            var folder = Path.Combine(root, "media", "Managed Film");
+            var outside = Path.Combine(root, "outside");
+            Directory.CreateDirectory(folder);
+            Directory.CreateDirectory(outside);
+            var video = Path.Combine(folder, "movie.mkv");
+            var outsideFile = Path.Combine(outside, "keep.txt");
+            await File.WriteAllTextAsync(video, "video");
+            await File.WriteAllTextAsync(outsideFile, "must remain");
+            Directory.CreateSymbolicLink(Path.Combine(folder, "linked"), outside);
+            await fixture.Registry.WriteAsync([Record("tt9988776", video)]);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                fixture.Storage.PreviewManagedMovieDeletionAsync("tt9988776"));
+
+            Assert.True(File.Exists(video));
+            Assert.True(File.Exists(outsideFile));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PreviewDeletion_RefusesDanglingRegisteredSymlink()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var root = CreateTestRoot();
+        try
+        {
+            var fixture = await CreateStorageFixtureAsync(root);
+            var media = Path.Combine(root, "media");
+            Directory.CreateDirectory(media);
+            var video = Path.Combine(media, "Managed Film.mkv");
+            File.CreateSymbolicLink(video, Path.Combine(root, "missing-target.mkv"));
+            await fixture.Registry.WriteAsync([Record("tt9988777", video)]);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                fixture.Storage.PreviewManagedMovieDeletionAsync("tt9988777"));
+
+            Assert.True((File.GetAttributes(video) & FileAttributes.ReparsePoint) != 0);
+            Assert.Single(await fixture.Storage.GetManagedMoviesAsync());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task GetSnapshotAsync_RequiresMatchingMarkersForProductionStorage()
     {
         var root = CreateTestRoot();
@@ -221,7 +385,10 @@ public sealed class ManagedMediaStorageTests
         }
     }
 
-    private static async Task<ManagedMediaStorage> CreateStorageAsync(string root, bool requireStorageMarkers = false, string storageId = "")
+    private static async Task<ManagedMediaStorage> CreateStorageAsync(string root, bool requireStorageMarkers = false, string storageId = "") =>
+        (await CreateStorageFixtureAsync(root, requireStorageMarkers, storageId)).Storage;
+
+    private static async Task<StorageFixture> CreateStorageFixtureAsync(string root, bool requireStorageMarkers = false, string storageId = "")
     {
         var stateRoot = Path.Combine(root, "state");
         Directory.CreateDirectory(stateRoot);
@@ -244,8 +411,13 @@ public sealed class ManagedMediaStorageTests
             StorageId = storageId
         });
         var registry = new SqliteManagedMovieRegistry(factory, mediaOptions);
-        return new ManagedMediaStorage(mediaOptions, new MaintenanceGate(), registry);
+        return new StorageFixture(new ManagedMediaStorage(mediaOptions, new MaintenanceGate(), registry), registry);
     }
+
+    private static ManagedMovieFile Record(string contentId, string path) => new(contentId, "Managed Film",
+        Path.GetFileName(path), path, new FileInfo(path).Length, DateTimeOffset.UtcNow, File.GetLastWriteTimeUtc(path));
+
+    private sealed record StorageFixture(ManagedMediaStorage Storage, SqliteManagedMovieRegistry Registry);
 
     private sealed class TestContextFactory(DbContextOptions<LibraryDbContext> options, CacheGenerationStore generations)
         : IDbContextFactory<LibraryDbContext>

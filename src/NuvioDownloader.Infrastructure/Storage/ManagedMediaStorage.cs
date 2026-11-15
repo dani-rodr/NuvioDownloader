@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Options;
 using NuvioDownloader.Core.Abstractions;
 using NuvioDownloader.Core.Downloads;
@@ -12,6 +13,7 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
     SqliteManagedMovieRegistry registryStore) : IManagedMovieStorage
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly ConcurrentDictionary<string, PendingDeletionPlan> _pendingDeletionPlans = new(StringComparer.Ordinal);
 
     private string MediaRoot => Path.GetFullPath(options.Value.MediaRoot);
     private string StagingRoot => Path.GetFullPath(options.Value.StagingRoot);
@@ -169,6 +171,13 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
 
     public async Task DeleteManagedMovieAsync(string contentId, CancellationToken cancellationToken = default)
     {
+        var plan = await PreviewManagedMovieDeletionAsync(contentId, cancellationToken);
+        var result = await DeleteManagedMovieAsync(contentId, plan.Token, cancellationToken);
+        if (!result.Succeeded) throw new InvalidOperationException(result.SafeError ?? "Managed movie deletion failed.");
+    }
+
+    public async Task<MovieDeletionPlan> PreviewManagedMovieDeletionAsync(string contentId, CancellationToken cancellationToken = default)
+    {
         using var operation = maintenanceGate.EnterOperation("managed movie deletion");
         await _gate.WaitAsync(cancellationToken);
         try
@@ -181,28 +190,167 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
             {
                 throw new InvalidOperationException("This movie is not registered as managed by NuvioDownloader.");
             }
-
-            var fullPath = Path.GetFullPath(record.FullPath);
-            EnsureWithinMediaRoot(fullPath);
-            if (File.Exists(fullPath))
-            {
-                var info = new FileInfo(fullPath);
-                EnsureNoReparsePoints(fullPath);
-                if (info.Length != record.SizeBytes || info.LastWriteTimeUtc != record.LastWriteTimeUtc)
-                {
-                    throw new InvalidOperationException("The managed file changed since registration; refusing to delete it.");
-                }
-                File.Delete(fullPath);
-            }
-
-            registry.Remove(record);
-            await WriteRegistryAsync(registry, cancellationToken);
+            var snapshot = BuildDeletionSnapshot(record, registry);
+            ExpireDeletionPlans();
+            var token = Guid.NewGuid().ToString("N");
+            _pendingDeletionPlans[token] = snapshot;
+            return new MovieDeletionPlan(token, snapshot.DeletesFolder,
+                snapshot.Files.Select(file => Path.GetRelativePath(MediaRoot, file.Path)).Order(StringComparer.Ordinal).ToArray());
         }
         finally
         {
             _gate.Release();
         }
     }
+
+    public async Task<MovieDeletionResult> DeleteManagedMovieAsync(string contentId, string confirmationToken,
+        CancellationToken cancellationToken = default)
+    {
+        using var operation = maintenanceGate.EnterOperation("managed movie deletion");
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureMediaRootAvailable();
+            EnsureStorageAvailable();
+            if (!_pendingDeletionPlans.TryRemove(confirmationToken, out var confirmed))
+                throw new InvalidOperationException("The deletion confirmation expired. Review the files and confirm again.");
+            if (confirmed.CreatedAt < DateTimeOffset.UtcNow.AddMinutes(-5))
+                throw new InvalidOperationException("The deletion confirmation expired. Review the files and confirm again.");
+            var registry = await ReadRegistryAsync(cancellationToken);
+            var record = registry.FirstOrDefault(item => string.Equals(item.ContentId, contentId, StringComparison.OrdinalIgnoreCase));
+            if (record is null || !string.Equals(record.FullPath, confirmed.Record.FullPath, StringComparison.Ordinal))
+                throw new InvalidOperationException("The managed movie changed after confirmation. Review it again before deleting.");
+            var current = BuildDeletionSnapshot(record, registry);
+            if (!SameSnapshot(confirmed, current))
+                throw new InvalidOperationException("The movie files changed after confirmation. Review the deletion list and confirm again.");
+
+            if (current.DeletesFolder)
+            {
+                ValidateNoReparseTree(current.FolderPath!);
+                Directory.Delete(current.FolderPath!, recursive: true);
+            }
+            else
+            {
+                foreach (var file in current.Files)
+                {
+                    EnsureWithinMediaRoot(file.Path);
+                    if (!File.Exists(file.Path))
+                        throw new InvalidOperationException("A movie or associated file changed during deletion; refusing to continue.");
+                    var actual = CaptureFile(file.Path);
+                    if (actual != file)
+                        throw new InvalidOperationException("A movie or associated file changed during deletion; refusing to continue.");
+                    File.Delete(file.Path);
+                }
+            }
+
+            registry.Remove(record);
+            await WriteRegistryAsync(registry, cancellationToken);
+            return new MovieDeletionResult(true,
+                current.Files.Select(file => Path.GetRelativePath(MediaRoot, file.Path)).Order(StringComparer.Ordinal).ToArray(),
+                current.DeletesFolder, null);
+        }
+        finally { _gate.Release(); }
+    }
+
+    private PendingDeletionPlan BuildDeletionSnapshot(ManagedMovieFile record, IReadOnlyList<ManagedMovieFile> registry)
+    {
+        var fullPath = Path.GetFullPath(record.FullPath);
+        EnsureWithinMediaRoot(fullPath);
+        EnsureNoReparsePoints(fullPath);
+        if (!File.Exists(fullPath)) return new(record, [], false, null, DateTimeOffset.UtcNow);
+        var info = new FileInfo(fullPath);
+        if (info.Length != record.SizeBytes || info.LastWriteTimeUtc != record.LastWriteTimeUtc)
+            throw new InvalidOperationException("The managed file changed since registration; refusing to delete it.");
+
+        var directory = Path.GetDirectoryName(fullPath)!;
+        if (!PathComparer.Equals(directory, Path.TrimEndingDirectorySeparator(MediaRoot)) && IsDedicatedMovieDirectory(directory, fullPath, registry))
+        {
+            ValidateNoReparseTree(directory);
+            var folderFiles = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+                .Select(CaptureFile).OrderBy(file => file.Path, PathComparer).ToArray();
+            return new(record, folderFiles, true, directory, DateTimeOffset.UtcNow);
+        }
+
+        var files = Directory.EnumerateFiles(directory)
+            .Where(path => PathComparer.Equals(Path.GetFullPath(path), fullPath)
+                || IsAssociatedSidecar(Path.GetFileName(fullPath), Path.GetFileName(path)))
+            .Select(path => { EnsureWithinMediaRoot(path); return CaptureFile(path); })
+            .OrderBy(file => file.Path, PathComparer).ToArray();
+        return new(record, files, false, null, DateTimeOffset.UtcNow);
+    }
+
+    private bool IsDedicatedMovieDirectory(string directory, string selectedFile, IReadOnlyList<ManagedMovieFile> registry)
+    {
+        try
+        {
+            if (Directory.EnumerateDirectories(directory).Any()) return false;
+            var files = Directory.EnumerateFiles(directory).ToArray();
+            if (!files.Any(path => PathComparer.Equals(Path.GetFullPath(path), selectedFile))
+                || files.Count(path => VideoExtensions.Contains(Path.GetExtension(path))) != 1) return false;
+            return !registry.Any(item => !PathComparer.Equals(Path.GetFullPath(item.FullPath), selectedFile)
+                && Path.GetFullPath(item.FullPath).StartsWith(Path.TrimEndingDirectorySeparator(directory) + Path.DirectorySeparatorChar,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+        { ".mkv", ".mp4", ".m4v", ".avi", ".mov", ".wmv", ".webm", ".ts", ".m2ts" };
+    private static readonly HashSet<string> SidecarExtensions = new(StringComparer.OrdinalIgnoreCase)
+        { ".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".sup", ".nfo" };
+    private static readonly HashSet<string> ArtworkExtensions = new(StringComparer.OrdinalIgnoreCase)
+        { ".jpg", ".jpeg", ".png", ".webp" };
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    private static bool IsAssociatedSidecar(string videoName, string candidateName)
+    {
+        var stem = Path.GetFileNameWithoutExtension(videoName);
+        if (candidateName.StartsWith(stem + ".", StringComparison.OrdinalIgnoreCase)
+            && SidecarExtensions.Contains(Path.GetExtension(candidateName))) return true;
+        return ArtworkExtensions.Contains(Path.GetExtension(candidateName))
+            && new[] { "-poster", "-thumb", "-fanart", "-banner" }.Any(suffix =>
+                candidateName.Equals(stem + suffix + Path.GetExtension(candidateName), StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static FileStamp CaptureFile(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("A movie or associated file is a symbolic link; refusing deletion.");
+        var info = new FileInfo(path);
+        return new(Path.GetFullPath(path), info.Length, info.LastWriteTimeUtc);
+    }
+
+    private static bool SameSnapshot(PendingDeletionPlan left, PendingDeletionPlan right) =>
+        left.DeletesFolder == right.DeletesFolder && PathComparer.Equals(left.FolderPath, right.FolderPath)
+        && left.Files.SequenceEqual(right.Files);
+
+    private void ExpireDeletionPlans()
+    {
+        var expiry = DateTimeOffset.UtcNow.AddMinutes(-5);
+        foreach (var (token, plan) in _pendingDeletionPlans)
+            if (plan.CreatedAt < expiry) _pendingDeletionPlans.TryRemove(token, out _);
+    }
+
+    private static void ValidateNoReparseTree(string directory)
+    {
+        var pending = new Stack<string>();
+        pending.Push(directory);
+        while (pending.TryPop(out var current))
+        {
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("The movie folder contains a symbolic link; refusing recursive deletion.");
+            foreach (var entry in Directory.EnumerateFileSystemEntries(current))
+            {
+                if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("The movie folder contains a symbolic link; refusing recursive deletion.");
+                if (Directory.Exists(entry)) pending.Push(entry);
+            }
+        }
+    }
+
+    private sealed record FileStamp(string Path, long Length, DateTime LastWriteTimeUtc);
+    private sealed record PendingDeletionPlan(ManagedMovieFile Record, FileStamp[] Files, bool DeletesFolder, string? FolderPath, DateTimeOffset CreatedAt);
 
     private async Task<List<ManagedMovieFile>> ReadRegistryAsync(CancellationToken cancellationToken) =>
         (await registryStore.ReadAsync(cancellationToken)).ToList();
@@ -227,7 +375,7 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
         var current = Path.GetFullPath(path);
         while (current.StartsWith(MediaRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
         {
-            if ((File.Exists(current) || Directory.Exists(current))
+            if (ExistsIncludingDanglingLinks(current)
                 && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
             {
                 throw new InvalidOperationException("Refusing to modify a symbolic link or reparse point in the managed media path.");
@@ -245,6 +393,17 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
             }
             current = parent;
         }
+    }
+
+    private static bool ExistsIncludingDanglingLinks(string path)
+    {
+        try
+        {
+            _ = File.GetAttributes(path);
+            return true;
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
     }
 
     private void EnsureMediaRootAvailable()

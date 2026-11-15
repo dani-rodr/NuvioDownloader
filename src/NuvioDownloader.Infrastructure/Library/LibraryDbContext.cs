@@ -182,6 +182,7 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.Property(row => row.ReleaseInfo).HasMaxLength(256).IsRequired();
             entity.Property(row => row.PosterTag).HasMaxLength(256);
             entity.Property(row => row.Description).HasMaxLength(8192);
+            entity.Property(row => row.RelativePath).HasMaxLength(4096);
             entity.Property(row => row.AddedAt).HasConversion(UtcTicksConverter);
             entity.Property(row => row.SyncedAt).HasConversion(UtcTicksConverter);
         });
@@ -370,6 +371,7 @@ internal sealed class JellyfinMovieRow
     public DateTimeOffset AddedAt { get; set; }
     public string? PosterTag { get; set; }
     public string? Description { get; set; }
+    public string? RelativePath { get; set; }
     public DateTimeOffset SyncedAt { get; set; }
 }
 

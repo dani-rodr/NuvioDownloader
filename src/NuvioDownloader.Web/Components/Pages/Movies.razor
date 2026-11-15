@@ -248,7 +248,7 @@
                                     }
                                     else if (item.IsInJellyfin)
                                     {
-                                        <button class="btn btn-outline-danger btn-sm" aria-label="Delete Jellyfin movie @item.Movie.Title" @onclick:stopPropagation="true" @onclick="() => DeleteAsync(item.Movie)">Delete</button>
+                                        <span class="muted small">No managed download record</span>
                                     }
                                     else if (item.IsSaved && !item.IsDownloaded)
                                     {
@@ -349,7 +349,9 @@
     private string? _batchMessage;
     private List<string> _batchErrors = [];
     private HashSet<string> _bulkDeleteIds = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, NuvioDownloader.Core.Storage.MovieDeletionPlan> _bulkDeletePlans = new(StringComparer.OrdinalIgnoreCase);
     private MovieLibraryItem? _singleDeleteMovie;
+    private NuvioDownloader.Core.Storage.MovieDeletionPlan? _singleDeletePlan;
     private string? _singleDeleteError;
 
     private IReadOnlyList<MovieLibraryItem> EligibleDownloads => _movies
@@ -360,7 +362,7 @@
 
     private IReadOnlyList<MovieLibraryItem> EligibleDeletes => _movies
         .Where(item => _selectedIds.Contains(item.Movie.ContentId)
-            && BulkMovieEligibility.CanDelete(item.ManagedFile is not null, JobFor(item.Movie.ContentId)?.Status))
+            && BulkMovieEligibility.CanDelete(item.ManagedFile is not null, JobFor(item.ManagedFile?.ContentId ?? item.Movie.ContentId)?.Status))
         .ToArray();
 
     private IReadOnlyList<MovieLibraryItem> BulkDeleteTargets => _movies
@@ -650,10 +652,24 @@
         await RunBatchAsync(targets, isDelete: false, skipped);
     }
 
-    private void OpenBulkDelete()
+    private async Task OpenBulkDelete()
     {
         _bulkDeleteIds = EligibleDeletes.Select(item => item.Movie.ContentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (_bulkDeleteIds.Count > 0) _showBulkDelete = true;
+        if (_bulkDeleteIds.Count == 0) return;
+        try
+        {
+            _bulkDeletePlans = [];
+            foreach (var item in EligibleDeletes)
+                if (item.ManagedFile is { } managed)
+                    _bulkDeletePlans[item.Movie.ContentId] = await Storage.PreviewManagedMovieDeletionAsync(managed.ContentId, _lifetime.Token);
+            _showBulkDelete = true;
+        }
+        catch (Exception exception)
+        {
+            _bulkDeleteIds.Clear();
+            _bulkDeletePlans.Clear();
+            _error = SafeMessage(exception);
+        }
     }
 
     private void CloseBulkDelete()
@@ -661,6 +677,7 @@
         if (_batchRunning) return;
         _showBulkDelete = false;
         _bulkDeleteIds.Clear();
+        _bulkDeletePlans.Clear();
     }
 
     private void CancelDeleteDialog()
@@ -675,8 +692,11 @@
         var targets = _bulkDeleteIds.ToArray();
         var skipped = _selectedIds.Count - targets.Length;
         _showBulkDelete = false;
+        _syncingJellyfin = true;
+        _jellyfinSyncMessage = "Deleting selected local movie files…";
         await RunBatchAsync(targets, isDelete: true, skipped);
         _bulkDeleteIds.Clear();
+        _bulkDeletePlans.Clear();
     }
 
     private async Task RunBatchAsync(string[] targetIds, bool isDelete, int initialSkipped)
@@ -685,6 +705,11 @@
         _batchRunning = true;
         _batchMessage = null;
         _batchErrors = [];
+        if (isDelete)
+        {
+            _syncingJellyfin = true;
+            _jellyfinSyncMessage = "Deleting selected local movie files…";
+        }
         try
         {
             var result = await BulkMovieBatchExecutor.ExecuteAsync(
@@ -700,10 +725,18 @@
                 contentId =>
                 {
                     _jobs = Downloads.GetJobs();
-                    return JobFor(contentId)?.Status;
+                    var item = _movies.FirstOrDefault(candidate => candidate.Movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase));
+                    return JobFor(item?.ManagedFile?.ContentId ?? contentId)?.Status;
                 },
                 (movie, token) => Downloads.QueueAsync(movie, token),
-                (contentId, token) => Storage.DeleteManagedMovieAsync(contentId, token),
+                async (contentId, token) =>
+                {
+                    var item = _movies.FirstOrDefault(candidate => candidate.Movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase));
+                    if (item?.ManagedFile is not { } managed || !_bulkDeletePlans.TryGetValue(contentId, out var plan))
+                        throw new InvalidOperationException("The managed movie record or its confirmation expired. Review and confirm again.");
+                    var result = await Storage.DeleteManagedMovieAsync(managed.ContentId, plan.Token, token);
+                    if (!result.Succeeded) throw new InvalidOperationException(result.SafeError ?? "Managed movie deletion failed.");
+                },
                 _lifetime.Token);
 
             _selectedIds.ExceptWith(result.SucceededContentIds);
@@ -712,6 +745,9 @@
             _jobs = Downloads.GetJobs();
             if (isDelete && result.SucceededContentIds.Count > 0)
             {
+                _syncingJellyfin = true;
+                _jellyfinSyncMessage = "Files deleted; refreshing Jellyfin library…";
+                _batchMessage += " Refreshing Jellyfin library…";
                 var sync = await Jellyfin.ScanAndSyncAsync(_lifetime.Token);
                 if (!sync.Succeeded) _batchMessage += " Jellyfin library reconciliation is pending; use Sync Jellyfin after server recovery.";
                 else _batchMessage += " Jellyfin scan requested; its index may take time to reflect the deletions.";
@@ -720,6 +756,7 @@
         }
         finally
         {
+            _syncingJellyfin = false;
             _batchRunning = false;
         }
     }
@@ -818,59 +855,64 @@
         _jobs = Downloads.GetJobs();
     }
 
-    private void DeleteAsync(SavedMovie movie)
+    private async Task DeleteAsync(SavedMovie movie)
     {
         _singleDeleteMovie = _movies.FirstOrDefault(item => string.Equals(item.Movie.ContentId, movie.ContentId, StringComparison.OrdinalIgnoreCase));
         _singleDeleteError = null;
+        _singleDeletePlan = null;
+        if (_singleDeleteMovie?.ManagedFile is null)
+        {
+            _singleDeleteMovie = null;
+            _batchMessage = "This Jellyfin item has no matching app-managed download record, so it cannot be deleted from this page.";
+            return;
+        }
+        if (_singleDeleteMovie?.ManagedFile is { } managed)
+        {
+            try { _singleDeletePlan = await Storage.PreviewManagedMovieDeletionAsync(managed.ContentId, _lifetime.Token); }
+            catch (Exception exception) { _singleDeleteError = SafeMessage(exception); }
+        }
     }
 
     private void CloseSingleDelete()
     {
         _singleDeleteMovie = null;
         _singleDeleteError = null;
+        _singleDeletePlan = null;
     }
 
     private async Task ConfirmSingleDeleteAsync()
     {
         var target = _singleDeleteMovie;
-        var movie = target?.Movie;
-        if (movie is null || target is null) return;
+        var managed = target?.ManagedFile;
+        if (target is null || managed is null) return;
         _singleDeleteBusy = true;
         try
         {
-            if (target.ManagedFile is not null)
-            {
-                await Storage.DeleteManagedMovieAsync(movie.ContentId, _lifetime.Token);
-                var sync = await Jellyfin.ScanAndSyncAsync(_lifetime.Token);
-                if (!sync.Succeeded) _batchMessage = "Managed file deleted. Jellyfin library reconciliation is pending; use Sync Jellyfin after server recovery.";
-                else _batchMessage = "Managed file deleted. Jellyfin scan requested; its index may take time to reflect the deletion.";
-            }
-            else if (target.IsInJellyfin && target.JellyfinItemId is not null)
-            {
-                if (IsQueueStatus(JobFor(movie.ContentId)?.Status))
-                    throw new InvalidOperationException("Cancel or wait for this movie's download before deleting it through Jellyfin.");
-                // Recheck host-created storage identity markers immediately before the destructive Jellyfin request.
-                await Storage.GetSnapshotAsync(_lifetime.Token);
-                _syncingJellyfin = true;
-                _jellyfinSyncMessage = "Deleting through Jellyfin, then refreshing library…";
-                var result = await Jellyfin.DeleteMovieAsync(movie.ContentId, target.JellyfinItemId, _lifetime.Token);
-                if (result.SafeError == "delete-outcome-unknown")
-                {
-                    CloseSingleDelete();
-                    _batchMessage = "Jellyfin deletion outcome is uncertain. Don’t retry until Sync Jellyfin completes and the movie’s current status has been checked.";
-                    await RefreshAsync();
-                    return;
-                }
-                if (!result.Succeeded)
-                {
-                    _singleDeleteError = JellyfinDeleteError(result.SafeError);
-                    return;
-                }
-                if (!result.SyncSucceeded) _batchMessage = "Movie deleted through Jellyfin. Library status refresh is pending; sync Jellyfin to reconcile the list.";
-            }
-            else return;
+            _jobs = Downloads.GetJobs();
+            if (IsQueueStatus(JobFor(managed.ContentId)?.Status))
+                throw new InvalidOperationException("Cancel or wait for this movie's download before deleting its managed file.");
+            if (_singleDeletePlan is null)
+                throw new InvalidOperationException("The deletion preview is unavailable. Close this dialog and review the movie again.");
+            var result = await Storage.DeleteManagedMovieAsync(managed.ContentId, _singleDeletePlan.Token, _lifetime.Token);
+            if (!result.Succeeded) throw new InvalidOperationException(result.SafeError ?? "Managed movie deletion failed.");
             CloseSingleDelete();
-            await RefreshAsync();
+
+            if (target.IsInJellyfin)
+            {
+                _syncingJellyfin = true;
+                _jellyfinSyncMessage = "Files deleted; refreshing Jellyfin library…";
+                _batchMessage = "Movie files deleted. Refreshing Jellyfin library…";
+                await RefreshAsync();
+                var scan = await Jellyfin.ScanAndSyncAsync(_lifetime.Token);
+                _batchMessage = scan.Succeeded
+                    ? "Movie files deleted. Jellyfin scan requested; its index may take time to reflect the deletion."
+                    : "Movie files deleted; Jellyfin refresh is pending. Use Sync Jellyfin after server recovery.";
+            }
+            else
+            {
+                _batchMessage = "Managed local movie file deleted.";
+                await RefreshAsync();
+            }
         }
         catch (Exception exception)
         {
@@ -882,27 +924,6 @@
             _singleDeleteBusy = false;
         }
     }
-
-    private static string JellyfinDeleteError(string? reason) => reason switch
-    {
-        "target-invalid" => "The selected Jellyfin item ID is invalid. Refresh the library and try again.",
-        "target-not-supported" => "Jellyfin no longer identifies this item as a filesystem movie. No deletion was sent.",
-        "target-changed" => "The Jellyfin movie changed since this dialog opened. Sync Jellyfin and review the movie again.",
-        "managed-file-protected" => "This movie is registered as app-managed and cannot be deleted through Jellyfin.",
-        "storage-unavailable" => "Media storage markers could not be verified. Deletion is blocked until storage is available.",
-        "configuration-changed" => "Jellyfin configuration changed. Sync the library and review the movie again.",
-        "delete-not-confirmed" => "Jellyfin did not confirm this deletion. Sync Jellyfin and review the movie before trying again.",
-        "delete-outcome-unknown" => "Jellyfin’s response was interrupted, so the result is unknown. Sync Jellyfin and verify the movie before trying again.",
-        "deleted-sync-pending" => "Jellyfin accepted the deletion, but the library snapshot could not be refreshed.",
-        "not-configured" => "Jellyfin is not configured.",
-        "credential-change-pending" => "Jellyfin configuration is waiting for a credential change to complete.",
-        "configuration-unreadable" => "The saved Jellyfin configuration could not be read.",
-        "api-key-rejected" => "Jellyfin rejected its configured API key.",
-        "access-denied" => "Jellyfin denied the deletion request. Check the configured API key permissions.",
-        "server-path-not-found" => "The Jellyfin item was not found. Sync Jellyfin and review the movie again.",
-        "server-error" or "server-unavailable" or "request-timeout" or "redirect-blocked" or "request-rejected" => "Jellyfin could not confirm the deletion. Sync Jellyfin and verify the movie before trying again.",
-        _ => "The deletion could not be completed. Sync Jellyfin and review the movie before trying again."
-    };
 
     private async Task PollJobsAsync(CancellationToken cancellationToken)
     {
@@ -1041,6 +1062,6 @@
 
 <DeleteConfirmation BulkTargets="@(_showBulkDelete ? BulkDeleteTargets : Array.Empty<MovieLibraryItem>())"
                     SingleMovie="@_singleDeleteMovie" Busy="@(_batchRunning || _singleDeleteBusy)"
-                    JellyfinOnly="@(_singleDeleteMovie is { ManagedFile: null, IsInJellyfin: true })"
+                    DeletionPlan="@_singleDeletePlan" BulkPlans="@_bulkDeletePlans"
                     SingleError="@_singleDeleteError"
                     OnCancel="CancelDeleteDialog" OnConfirmBulk="DeleteSelectedAsync" OnConfirmSingle="ConfirmSingleDeleteAsync" />

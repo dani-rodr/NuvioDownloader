@@ -95,8 +95,8 @@
 - [x] Add persisted capped-backoff source retries with bounded concurrency, selected-movie storage projection, and best-effort targeted Jellyfin publication notification with a coalesced scan fallback.
 - [x] Add focused tests for movie merging, retry persistence/backoff, credential fencing, repeat-sync replacement, and preservation of complete snapshots after invalid responses.
 - [x] Complete the explicitly approved coordinated Jellyfin configuration rollout through the restricted updater; verify app readiness, applied schema migration, zero active operations, released maintenance gate, and re-enabled updater timer. A valid Jellyfin API key is still needed to verify successful sync.
-- [x] Refresh the movie list with Nuvio Watch Progress-sized rows, Nuvio/Metahub poster URLs, Queue/source statuses, independent sync controls, and confirmed Jellyfin-only deletion; validate the shared-mount path mapping, storage-marker and managed-file guards, error feedback, Release tests, and deployed layout/poster rendering.
-- [ ] Add adversarial Jellyfin deletion race/unknown-outcome tests and responsive keyboard/accessibility checks; no real destructive production test is authorized.
+- [x] Refresh the movie list with Nuvio Watch Progress-sized rows, Nuvio/Metahub poster URLs, Queue/source statuses, independent sync controls, and visible Jellyfin scan progress.
+- [ ] Finish and deploy the managed-registry-only deletion flow for Jellyfin-visible movies: exact relative-path association, file/sidecar or dedicated-folder preview, fail-closed storage/path guards, and local deletion followed by a separate Jellyfin scan. Add focused race/symlink tests; never use a Jellyfin item-delete request or perform real deletion tests.
 
 ## Optional playback/deployment checks (no app integrations)
 

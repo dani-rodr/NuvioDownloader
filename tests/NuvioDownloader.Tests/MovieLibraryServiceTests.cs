@@ -82,6 +82,55 @@ public sealed class MovieLibraryServiceTests
         Assert.Single(result, movie => movie.IsInJellyfin && movie.IsDownloaded);
     }
 
+    [Fact]
+    public void CombineLibraryMovies_MatchesJellyfinOnlyMovieToManagedRecordByMappedPath()
+    {
+        var managed = new ManagedMovieFile("tt-managed", "Local movie", "Local movie.mkv",
+            "/media/Local movie.mkv", 123, DateTimeOffset.UtcNow, DateTime.UtcNow);
+        var jellyfin = new JellyfinMovie("jellyfin:item-3", "item-3", "Local movie", "2020",
+            DateTimeOffset.UtcNow, null, null, DateTimeOffset.UtcNow, "Local movie.mkv");
+
+        var result = MovieLibraryService.CombineLibraryMovies([], [managed], [jellyfin], "/media");
+
+        var item = Assert.Single(result);
+        Assert.False(item.IsSaved);
+        Assert.True(item.IsInJellyfin);
+        Assert.Equal(managed, item.ManagedFile);
+        Assert.True(item.IsDownloaded);
+    }
+
+    [Fact]
+    public void CombineLibraryMovies_LeavesAmbiguousJellyfinPathUnmatched()
+    {
+        var managed = new ManagedMovieFile("tt-managed", "Local movie", "Local movie.mkv",
+            "/media/Local movie.mkv", 123, DateTimeOffset.UtcNow, DateTime.UtcNow);
+        var first = new JellyfinMovie("jellyfin:item-a", "item-a", "Movie A", "2020",
+            DateTimeOffset.UtcNow, null, null, DateTimeOffset.UtcNow, "Local movie.mkv");
+        var second = new JellyfinMovie("jellyfin:item-b", "item-b", "Movie B", "2021",
+            DateTimeOffset.UtcNow, null, null, DateTimeOffset.UtcNow, "Local movie.mkv");
+
+        var result = MovieLibraryService.CombineLibraryMovies([], [managed], [first, second], "/media");
+
+        Assert.Equal(3, result.Count);
+        Assert.All(result.Where(item => item.IsInJellyfin), item => Assert.Null(item.ManagedFile));
+        Assert.Single(result, item => !item.IsInJellyfin && item.ManagedFile == managed);
+    }
+
+    [Fact]
+    public void CombineLibraryMovies_LeavesPathOutsideConfiguredRootUnmatched()
+    {
+        var managed = new ManagedMovieFile("tt-managed", "Local movie", "Local movie.mkv",
+            "/media/Local movie.mkv", 123, DateTimeOffset.UtcNow, DateTime.UtcNow);
+        var jellyfin = new JellyfinMovie("jellyfin:item-escape", "item-escape", "Outside movie", "2020",
+            DateTimeOffset.UtcNow, null, null, DateTimeOffset.UtcNow, "../outside/movie.mkv");
+
+        var result = MovieLibraryService.CombineLibraryMovies([], [managed], [jellyfin], "/media");
+
+        Assert.Equal(2, result.Count);
+        Assert.Null(Assert.Single(result, item => item.IsInJellyfin).ManagedFile);
+        Assert.Single(result, item => !item.IsInJellyfin && item.ManagedFile == managed);
+    }
+
     private static SavedMovie Movie(string id, DateTimeOffset addedAt) =>
         new(id, id, id, "2026", addedAt, null, null);
 

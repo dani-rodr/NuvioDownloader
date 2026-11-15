@@ -3,11 +3,15 @@
     <div class="modal-backdrop" @onclick="OnCancel">
         <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="bulk-delete-title" @onclick:stopPropagation>
             <h2 id="bulk-delete-title">Delete managed local files?</h2>
-            <p class="muted">Only the app-managed files listed below will be removed. Saved movies in Nuvio are not affected.</p>
+            <p class="muted">Only the app-managed movie files and the specifically listed associated files will be removed. Saved movies in Nuvio are not affected.</p>
             <ul>
                 @foreach (var item in BulkTargets)
                 {
                     <li>@item.Movie.Title — <span class="muted">@(item.ManagedFile!.IsPresent ? item.ManagedFile.FileName : "missing file · remove managed record")</span></li>
+                    @if (BulkPlans.TryGetValue(item.Movie.ContentId, out var bulkPlan))
+                    {
+                        <li class="muted small">@(bulkPlan.DeletesFolder ? "Dedicated movie folder:" : "Files:") @string.Join(", ", bulkPlan.FileNames)</li>
+                    }
                 }
             </ul>
             <p class="muted small">Other selected movies are not eligible and will not be deleted.</p>
@@ -22,15 +26,25 @@
 {
     <div class="modal-backdrop" @onclick="OnCancel">
         <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="single-delete-title" @onclick:stopPropagation>
-            <h2 id="single-delete-title">@(JellyfinOnly ? "Delete movie through Jellyfin?" : SingleMovie.ManagedFile?.IsPresent == true ? "Delete managed local file?" : "Remove missing file record?")</h2>
+            <h2 id="single-delete-title">@(SingleMovie.ManagedFile?.IsPresent == true ? "Delete managed local movie files?" : "Remove missing file record?")</h2>
             <p>@SingleMovie.Movie.Title</p>
-            @if (JellyfinOnly)
+            @if (DeletionPlan?.DeletesFolder == true)
             {
-                <p class="muted">Jellyfin may delete the movie’s containing folder, including associated files and versions. This does not remove the saved movie from Nuvio.</p>
+                <p class="muted">This is a dedicated movie folder. The folder and all its contents, including subtitles, artwork, metadata, and other versions, will be deleted.</p>
             }
             else
             {
-                <p class="muted">Only this app-managed file record will be affected. The saved movie in Nuvio will not be removed.</p>
+                <p class="muted">The movie video and only filename-matched sidecars listed below will be deleted. Unrelated and generic files will be left alone. The saved movie in Nuvio will not be removed.</p>
+            }
+            @if (DeletionPlan is { FileNames.Count: > 0 })
+            {
+                <ul>
+                    @foreach (var file in DeletionPlan.FileNames) { <li>@file</li> }
+                </ul>
+            }
+            else if (DeletionPlan is not null)
+            {
+                <p class="muted">The registered video file is already missing; confirming will remove only its managed-file record.</p>
             }
             @if (!string.IsNullOrWhiteSpace(SingleError))
             {
@@ -38,7 +52,7 @@
             }
             <div class="confirm-actions">
                 <button class="btn btn-outline-secondary" @onclick="OnCancel" disabled="@Busy">Cancel</button>
-                <button class="btn btn-outline-danger" @onclick="OnConfirmSingle" disabled="@Busy">@(Busy ? "Working…" : "Confirm delete")</button>
+                <button class="btn btn-outline-danger" @onclick="OnConfirmSingle" disabled="@(Busy || DeletionPlan is null)">@(Busy ? "Working…" : "Confirm delete")</button>
             </div>
         </section>
     </div>
@@ -48,7 +62,9 @@
     [Parameter, EditorRequired] public IReadOnlyList<NuvioDownloader.Application.Movies.MovieLibraryItem> BulkTargets { get; set; } = [];
     [Parameter] public NuvioDownloader.Application.Movies.MovieLibraryItem? SingleMovie { get; set; }
     [Parameter] public bool Busy { get; set; }
-    [Parameter] public bool JellyfinOnly { get; set; }
+    [Parameter] public NuvioDownloader.Core.Storage.MovieDeletionPlan? DeletionPlan { get; set; }
+    [Parameter] public IReadOnlyDictionary<string, NuvioDownloader.Core.Storage.MovieDeletionPlan> BulkPlans { get; set; } =
+        new Dictionary<string, NuvioDownloader.Core.Storage.MovieDeletionPlan>(StringComparer.OrdinalIgnoreCase);
     [Parameter] public string? SingleError { get; set; }
     [Parameter, EditorRequired] public EventCallback OnCancel { get; set; }
     [Parameter, EditorRequired] public EventCallback OnConfirmBulk { get; set; }
