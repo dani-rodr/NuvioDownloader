@@ -219,7 +219,7 @@ public sealed class ManagedMediaStorageTests
             var plan = await fixture.Storage.PreviewManagedMovieDeletionAsync("tt9988776");
 
             Assert.False(plan.DeletesFolder);
-            Assert.Equal([Path.GetFileName(video)], plan.FileNames);
+            Assert.Equal([Path.GetRelativePath(Path.Combine(root, "media"), video)], plan.FileNames);
             Assert.True(File.Exists(video));
             Assert.True(File.Exists(outsideFile));
         }
