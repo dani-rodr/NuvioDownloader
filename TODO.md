@@ -37,7 +37,8 @@
 - [x] Add the HTTPS-only write-only integration credential editor and protected, allowlisted credential-to-env helper path; admin credentials remain excluded.
 - [x] Add an administrator-session JSON API for cached movies/library/storage/logs, explicit movie actions, settings and updater control; require CSRF for mutations and keep secret-bearing integration values write-only.
 - [x] Move the default library page to `/movies`, retain `/` as a redirect, and add bounded log polling plus a scrollable log view.
-- [x] Replace management Minimal APIs with authenticated attribute-routed MVC controllers, share movie eligibility/batch execution and storage projection in Application, simplify settings routes, and remove Changes/inert integration endpoints. OpenAPI remains out of scope.
+- [x] Replace management Minimal APIs with authenticated feature-specific attribute-routed MVC controllers, share movie query/eligibility/batch execution and storage projection in Application, simplify settings routes, and remove Changes/inert integration endpoints. OpenAPI remains out of scope.
+- [x] Move administrator login/logout to Razor Pages and render all UI timestamps in the browser's local timezone (Manila fallback).
 - [x] Add scheduled/manual image update checks, configurable frequency, idle-only application, and digest-pinned rollback in the LXC helper.
 - [x] Use a recurring calendar trigger for the LXC updater timer so helper status remains fresh across timer/service restarts.
 - [x] Add in-process maintenance admission gate covering queued/in-flight downloads, source previews, and managed-file deletion.

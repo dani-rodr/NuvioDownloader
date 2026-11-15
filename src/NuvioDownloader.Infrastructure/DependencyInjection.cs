@@ -86,10 +86,11 @@ public static class DependencyInjection
         {
             client.Timeout = TimeSpan.FromMinutes(2);
         });
-        services.AddHttpClient(DownloadCoordinator.HttpClientName, client =>
+        services.AddHttpClient(SafeDownloadTransport.HttpClientName, client =>
         {
             client.Timeout = Timeout.InfiniteTimeSpan;
         }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        services.AddSingleton<SafeDownloadTransport>();
 
         services.AddSingleton<INuvioLibraryClient, NuvioApiClient>();
         services.AddSingleton<IMovieSourceResolver, AioStreamsSourceResolver>();

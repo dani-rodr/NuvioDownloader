@@ -1,0 +1,53 @@
+using Microsoft.AspNetCore.Mvc;
+using NuvioDownloader.Core.Abstractions;
+using NuvioDownloader.Core.Settings;
+
+namespace NuvioDownloader.Web.Api;
+
+[ApiController, Route("api/v1/settings")]
+public sealed class SettingsController(
+    IApplicationSettingsStore settings,
+    ILibraryCheckPreferencesStore libraryChecks,
+    IUpdateControlClient updates,
+    IIntegrationCredentialClient credentials,
+    IConfiguration configuration) : ControllerBase
+{
+    [HttpGet]
+    public async Task<IActionResult> Get(CancellationToken ct)
+    {
+        var saved = await settings.ReadAsync(ct);
+        var updater = await updates.ReadStatusAsync(ct);
+        return Ok(new { updatePreferences = saved.Settings, saved.IsCorrupt, saved.IsMissing,
+            libraryCheckIntervalMinutes = await libraryChecks.GetIntervalMinutesAsync(ct), updateStatus = updater,
+            integrations = new { nuvio = new { emailConfigured = Configured("NUVIO_EMAIL"), passwordConfigured = Configured("NUVIO_PASSWORD"), apiKeyConfigured = Configured("NUVIO_API_KEY") },
+                aioStreams = new { manifestUrlConfigured = Configured("AIOSTREAMS_MANIFEST_URL"), uuidConfigured = Configured("AIOSTREAMS_USER_UUID"), passwordConfigured = Configured("AIOSTREAMS_USER_PASSWORD") } } });
+    }
+
+    [HttpPut("library")]
+    public async Task<IActionResult> SaveLibrary([FromBody] LibrarySettingsInput input, CancellationToken ct)
+    { await libraryChecks.SetIntervalMinutesAsync(input.CheckIntervalMinutes); return Ok(new { checkIntervalMinutes = await libraryChecks.GetIntervalMinutesAsync(ct) }); }
+
+    [HttpPut("updates")]
+    public async Task<IActionResult> SaveUpdates([FromBody] ApplicationSettings input, CancellationToken ct)
+    {
+        if (input.SchemaVersion != 1 || !Enum.IsDefined(input.UpdateFrequency)) return BadRequest();
+        var current = await settings.ReadAsync(ct);
+        if (current.IsCorrupt) return Conflict(new ProblemDetails { Status = 409, Title = "Saved update settings are corrupt; repair is required." });
+        await settings.SaveAsync(input, ct);
+        return Ok(input);
+    }
+
+    [HttpPut("integrations")]
+    public async Task<IActionResult> SaveCredentials([FromBody] CredentialBatch input, CancellationToken ct)
+    {
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY", "AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD" };
+        if (input.Changes is null || input.Clear is null || input.Changes.Count + input.Clear.Count is < 1 or > 6
+            || input.Changes.Keys.Any(key => !allowed.Contains(key)) || input.Clear.Any(key => !allowed.Contains(key))
+            || input.Changes.Keys.Intersect(input.Clear, StringComparer.Ordinal).Any()) return BadRequest();
+        return Accepted(value: new { requestId = await credentials.SubmitAsync(input.Changes, input.Clear, ct), status = "Queued" });
+    }
+
+    private bool Configured(string key) => !string.IsNullOrWhiteSpace(configuration[key]);
+    public sealed record LibrarySettingsInput(int CheckIntervalMinutes);
+    public sealed record CredentialBatch(IReadOnlyDictionary<string, string> Changes, IReadOnlyList<string> Clear);
+}

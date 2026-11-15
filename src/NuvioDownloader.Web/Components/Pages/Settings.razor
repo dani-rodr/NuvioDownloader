@@ -50,8 +50,6 @@
             <ul class="list-unstyled mb-0">
                 <li>Nuvio email: @Configured("NUVIO_EMAIL") · password: @Configured("NUVIO_PASSWORD") · API key: @Configured("NUVIO_API_KEY")</li>
                 <li>AIOStreams: @Configured("AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD")</li>
-                <li>Jellyfin: @Configured("JELLYFIN_BASE_URL", "JELLYFIN_API_KEY") <span class="muted">· configuration only; integration not enabled</span></li>
-                <li>Home Assistant: @Configured("HOME_ASSISTANT_BASE_URL", "HOME_ASSISTANT_API_KEY") <span class="muted">· configuration only; integration not enabled</span></li>
             </ul>
             @if (_status.CredentialEditorAvailable && IsSecureAdminSession())
             {
@@ -140,7 +138,7 @@
             <p class="small mt-3 mb-1"><strong>Updater:</strong> @_status.Message</p>
             @if (_status.LastCheckAt is not null)
             {
-                <p class="small muted mb-1">Last check: @_status.LastCheckAt.Value.ToLocalTime().ToString("g")</p>
+                <p class="small muted mb-1">Last check: <time datetime="@_status.LastCheckAt.Value.ToString("O")" data-local-time="@_status.LastCheckAt.Value.ToString("O")" data-local-time-format="datetime">@_status.LastCheckAt.Value.ToString("O")</time></p>
             }
             @if (_status.AvailableDigest is not null)
             {

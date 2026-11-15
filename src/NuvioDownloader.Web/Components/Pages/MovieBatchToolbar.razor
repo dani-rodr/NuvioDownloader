@@ -1,0 +1,30 @@
+@if (SelectedCount > 0)
+{
+    <div class="batch-toolbar" role="region" aria-label="Bulk actions">
+        <strong class="batch-count">@SelectedCount selected</strong>
+        <button class="btn btn-sm btn-primary" @onclick="OnDownload" disabled="@Busy">Download selected (@EligibleDownloadCount)</button>
+        @if (CheckingSizes)
+        {
+            <button class="btn btn-sm btn-outline-warning" @onclick="OnStopSizeChecks">Stop size checks</button>
+        }
+        else
+        {
+            <button class="btn btn-sm btn-outline-primary" @onclick="OnCheckSizes" disabled="@(Busy || EligibleDownloadCount == 0)">Check sizes selected</button>
+        }
+        <button class="btn btn-sm btn-outline-danger" @onclick="OnDelete" disabled="@(Busy || EligibleDeleteCount == 0)">Delete local (@EligibleDeleteCount)</button>
+        <button class="btn btn-sm btn-outline-secondary" @onclick="OnClear" disabled="@Busy">Clear selection</button>
+    </div>
+}
+
+@code {
+    [Parameter] public int SelectedCount { get; set; }
+    [Parameter] public int EligibleDownloadCount { get; set; }
+    [Parameter] public int EligibleDeleteCount { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public bool CheckingSizes { get; set; }
+    [Parameter] public EventCallback OnDownload { get; set; }
+    [Parameter] public EventCallback OnCheckSizes { get; set; }
+    [Parameter] public EventCallback OnStopSizeChecks { get; set; }
+    [Parameter] public EventCallback OnDelete { get; set; }
+    [Parameter] public EventCallback OnClear { get; set; }
+}

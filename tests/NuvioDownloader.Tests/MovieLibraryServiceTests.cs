@@ -33,6 +33,21 @@ public sealed class MovieLibraryServiceTests
         Assert.Equal(managed, result[1].ManagedFile);
     }
 
+    [Fact]
+    public async Task QueryMoviesAsync_FiltersBeforePagingAndClampsBounds()
+    {
+        var newest = Movie("tt-new", DateTimeOffset.UtcNow);
+        var older = Movie("tt-old", DateTimeOffset.UtcNow.AddDays(-1));
+        var service = new MovieLibraryService(new FakeLibrarySnapshotStore([older, newest]), new FakeStorage([]));
+
+        var page = await service.QueryMoviesAsync(-5, 500, "tt-", savedOnly: true);
+
+        Assert.Equal(0, page.Offset);
+        Assert.Equal(200, page.Limit);
+        Assert.Equal(2, page.Total);
+        Assert.Equal([newest, older], page.Items.Select(item => item.Movie));
+    }
+
     private static SavedMovie Movie(string id, DateTimeOffset addedAt) =>
         new(id, id, id, "2026", addedAt, null, null);
 

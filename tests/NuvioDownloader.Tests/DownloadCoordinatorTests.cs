@@ -406,7 +406,7 @@ public sealed class DownloadCoordinatorTests
             new FakeResolver(sizeBytes),
             storage,
             validator,
-            new FakeHttpClientFactory(new HttpClient(handler)),
+            new SafeDownloadTransport(new FakeHttpClientFactory(new HttpClient(handler))),
             Options.Create(new MediaOptions
             {
                 StateRoot = stateRoot,

@@ -34,7 +34,7 @@
             }
             else
             {
-                <span>Last successful check: @_libraryStatus.LastSucceededAt?.ToLocalTime().ToString("g") · @_libraryStatus.MovieCount saved movies.</span>
+                <span>Last successful check: @if (_libraryStatus.LastSucceededAt is { } lastSucceeded) { <time datetime="@lastSucceeded.ToString("O")" data-local-time="@lastSucceeded.ToString("O")" data-local-time-format="datetime">@lastSucceeded.ToString("O")</time> } · @_libraryStatus.MovieCount saved movies.</span>
                 @if (_libraryStatus.IsChecking) { <span> A library check is in progress; the displayed snapshot remains available.</span> }
             }
             @if (_libraryStatus.SafeError is not null)
@@ -145,27 +145,14 @@
         </div>
         @if (_lastRefresh is not null)
         {
-            <span class="muted small">Updated @_lastRefresh.Value.ToLocalTime().ToString("g")</span>
+            <span class="muted small">Updated <time datetime="@_lastRefresh.Value.ToString("O")" data-local-time="@_lastRefresh.Value.ToString("O")" data-local-time-format="datetime">@_lastRefresh.Value.ToString("O")</time></span>
         }
     </div>
 
-    @if (_selectedIds.Count > 0)
-    {
-        <div class="batch-toolbar" role="region" aria-label="Bulk actions">
-            <strong class="batch-count">@_selectedIds.Count selected</strong>
-            <button class="btn btn-sm btn-primary" @onclick="DownloadSelectedAsync" disabled="@_batchRunning">Download selected (@EligibleDownloads.Count)</button>
-            @if (_sizeBatchRunning)
-            {
-                <button class="btn btn-sm btn-outline-warning" @onclick="CancelSelectedSizeChecks">Stop size checks</button>
-            }
-            else
-            {
-                <button class="btn btn-sm btn-outline-primary" @onclick="CheckSelectedSizesAsync" disabled="@(_batchRunning || EligibleDownloads.Count == 0)">Check sizes selected</button>
-            }
-            <button class="btn btn-sm btn-outline-danger" @onclick="OpenBulkDelete" disabled="@(_batchRunning || EligibleDeletes.Count == 0)">Delete local (@EligibleDeletes.Count)</button>
-            <button class="btn btn-sm btn-outline-secondary" @onclick="ClearSelection" disabled="@_batchRunning">Clear selection</button>
-        </div>
-    }
+    <MovieBatchToolbar SelectedCount="@_selectedIds.Count" EligibleDownloadCount="@EligibleDownloads.Count" EligibleDeleteCount="@EligibleDeletes.Count"
+                       Busy="@_batchRunning" CheckingSizes="@_sizeBatchRunning" OnDownload="DownloadSelectedAsync"
+                       OnCheckSizes="CheckSelectedSizesAsync" OnStopSizeChecks="CancelSelectedSizeChecks"
+                       OnDelete="OpenBulkDelete" OnClear="ClearSelection" />
     @if (_batchMessage is not null)
     {
         <div class="batch-result" role="status"><p>@_batchMessage</p>@if (_batchErrors.Count > 0){<ul class="small mt-2 mb-0">@foreach(var item in _batchErrors){<li>@item</li>}</ul>}</div>
@@ -211,7 +198,7 @@
                                 <span>@item.Movie.ReleaseInfo</span>
                                 <span class="meta-separator">·</span>
                             }
-                            <span>@(item.IsSaved ? "Saved" : "Downloaded") @item.Movie.AddedAt.ToLocalTime().ToString("d")</span>
+                            <span>@(item.IsSaved ? "Saved" : "Downloaded") <time datetime="@item.Movie.AddedAt.ToString("O")" data-local-time="@item.Movie.AddedAt.ToString("O")" data-local-time-format="date">@item.Movie.AddedAt.ToString("O")</time></span>
                             @if (!item.IsSaved)
                             {
                                 <span class="meta-separator">·</span><span>Removed from Nuvio</span>
@@ -262,7 +249,14 @@
                                 @if (preview.EstimatedSizeBytes is long size && size > 0)
                                 {
                                     <strong>@FormatBytes(size)</strong>
-                                    <span class="muted small">@(IsPreviewExpired(item.Movie.ContentId) ? "Estimate expired · check again" : $"Estimated · checked {preview.CheckedAt?.ToLocalTime().ToString("g")}")</span>
+                                    @if (IsPreviewExpired(item.Movie.ContentId))
+                                    {
+                                        <span class="muted small">Estimate expired · check again</span>
+                                    }
+                                    else if (preview.CheckedAt is { } checkedAt)
+                                    {
+                                        <span class="muted small">Estimated · checked <time datetime="@checkedAt.ToString("O")" data-local-time="@checkedAt.ToString("O")" data-local-time-format="datetime">@checkedAt.ToString("O")</time></span>
+                                    }
                                 }
                                 else
                                 {
@@ -620,6 +614,12 @@
         _bulkDeleteIds.Clear();
     }
 
+    private void CancelDeleteDialog()
+    {
+        CloseBulkDelete();
+        CloseSingleDelete();
+    }
+
     private async Task DeleteSelectedAsync()
     {
         if (_batchRunning) return;
@@ -914,38 +914,6 @@
     }
 }
 
-@if (_showBulkDelete)
-{
-    <div class="modal-backdrop" @onclick="CloseBulkDelete">
-        <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="bulk-delete-title" @onclick:stopPropagation>
-            <h2 id="bulk-delete-title">Delete managed local files?</h2>
-            <p class="muted">Only the app-managed files listed below will be removed. Saved movies in Nuvio are not affected.</p>
-            <ul>
-                @foreach (var item in BulkDeleteTargets)
-                {
-                    <li>@item.Movie.Title — <span class="muted">@(item.ManagedFile!.IsPresent ? item.ManagedFile.FileName : "missing file · remove managed record")</span></li>
-                }
-            </ul>
-            <p class="muted small">Other selected movies are not eligible and will not be deleted.</p>
-            <div class="confirm-actions">
-                <button class="btn btn-outline-secondary" @onclick="CloseBulkDelete" disabled="@_batchRunning">Cancel</button>
-                <button class="btn btn-outline-danger" @onclick="DeleteSelectedAsync" disabled="@_batchRunning">@(_batchRunning ? "Working…" : $"Confirm delete ({BulkDeleteTargets.Count})")</button>
-            </div>
-        </section>
-    </div>
-}
-
-@if (_singleDeleteMovie is not null)
-{
-    <div class="modal-backdrop" @onclick="CloseSingleDelete">
-        <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="single-delete-title" @onclick:stopPropagation>
-            <h2 id="single-delete-title">@(_singleDeleteMovie.ManagedFile?.IsPresent == true ? "Delete managed local file?" : "Remove missing file record?")</h2>
-            <p>@_singleDeleteMovie.Movie.Title</p>
-            <p class="muted">Only this app-managed file record will be affected. The saved movie in Nuvio will not be removed.</p>
-            <div class="confirm-actions">
-                <button class="btn btn-outline-secondary" @onclick="CloseSingleDelete">Cancel</button>
-                <button class="btn btn-outline-danger" @onclick="ConfirmSingleDeleteAsync">Confirm</button>
-            </div>
-        </section>
-    </div>
-}
+<DeleteConfirmation BulkTargets="@(_showBulkDelete ? BulkDeleteTargets : Array.Empty<MovieLibraryItem>())"
+                    SingleMovie="@_singleDeleteMovie" Busy="@_batchRunning"
+                    OnCancel="CancelDeleteDialog" OnConfirmBulk="DeleteSelectedAsync" OnConfirmSingle="ConfirmSingleDeleteAsync" />

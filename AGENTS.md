@@ -49,7 +49,9 @@
 ## Management API
 
 - Keep management endpoints under `/api/v1` in the existing authenticated Web process; use the Administrator cookie session, verified HTTPS, and antiforgery validation on every state-changing request. Do not add a second credential store or cross-origin access without an explicit security review.
+- Add endpoints to feature-specific attribute-routed MVC controllers; keep reusable workflows in Application and presentation DTOs/mapping in Web.
 - Return explicit safe DTOs only. Never serialize source candidates, stream URLs/headers, integration secret values, raw helper responses, environment values, or managed-file absolute paths.
 - Keep movie/library semantics and maintenance/storage safety rules shared with existing services. User-triggered APIs must not turn reads into remote work, bypass source revalidation, or relax managed-file deletion constraints.
 - Keep image updates and credential changes routed through the restricted updater/helper control channel; never add Docker/socket/shell access to the Web process.
 - Application event API/UI reads must remain bounded and redacted; do not expose raw container or infrastructure logs by reading files from the Web process.
+- Render UI timestamps in the browser's local timezone, falling back to `Asia/Manila`; keep persisted/API timestamps offset-aware and do not timezone-shift date-only values.

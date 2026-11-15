@@ -119,7 +119,7 @@ public sealed class DownloadSizeMetadataTests
             new TestResolver(estimate),
             storage,
             new TestValidator(),
-            new TestHttpClientFactory(new HttpClient(new TestHandler(content))),
+            new SafeDownloadTransport(new TestHttpClientFactory(new HttpClient(new TestHandler(content)))),
             Options.Create(new MediaOptions { StateRoot = stateRoot, MinimumFreeSpaceBytes = 0, MaximumDownloadBytes = maximumBytes }),
             new TestEventLog(),
             new NuvioDownloader.Infrastructure.Maintenance.MaintenanceGate(),

@@ -1,0 +1,43 @@
+@if (BulkTargets.Count > 0)
+{
+    <div class="modal-backdrop" @onclick="OnCancel">
+        <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="bulk-delete-title" @onclick:stopPropagation>
+            <h2 id="bulk-delete-title">Delete managed local files?</h2>
+            <p class="muted">Only the app-managed files listed below will be removed. Saved movies in Nuvio are not affected.</p>
+            <ul>
+                @foreach (var item in BulkTargets)
+                {
+                    <li>@item.Movie.Title — <span class="muted">@(item.ManagedFile!.IsPresent ? item.ManagedFile.FileName : "missing file · remove managed record")</span></li>
+                }
+            </ul>
+            <p class="muted small">Other selected movies are not eligible and will not be deleted.</p>
+            <div class="confirm-actions">
+                <button class="btn btn-outline-secondary" @onclick="OnCancel" disabled="@Busy">Cancel</button>
+                <button class="btn btn-outline-danger" @onclick="OnConfirmBulk" disabled="@Busy">@(Busy ? "Working…" : $"Confirm delete ({BulkTargets.Count})")</button>
+            </div>
+        </section>
+    </div>
+}
+@if (SingleMovie is not null)
+{
+    <div class="modal-backdrop" @onclick="OnCancel">
+        <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="single-delete-title" @onclick:stopPropagation>
+            <h2 id="single-delete-title">@(SingleMovie.ManagedFile?.IsPresent == true ? "Delete managed local file?" : "Remove missing file record?")</h2>
+            <p>@SingleMovie.Movie.Title</p>
+            <p class="muted">Only this app-managed file record will be affected. The saved movie in Nuvio will not be removed.</p>
+            <div class="confirm-actions">
+                <button class="btn btn-outline-secondary" @onclick="OnCancel">Cancel</button>
+                <button class="btn btn-outline-danger" @onclick="OnConfirmSingle">Confirm</button>
+            </div>
+        </section>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<NuvioDownloader.Application.Movies.MovieLibraryItem> BulkTargets { get; set; } = [];
+    [Parameter] public NuvioDownloader.Application.Movies.MovieLibraryItem? SingleMovie { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter, EditorRequired] public EventCallback OnCancel { get; set; }
+    [Parameter, EditorRequired] public EventCallback OnConfirmBulk { get; set; }
+    [Parameter, EditorRequired] public EventCallback OnConfirmSingle { get; set; }
+}

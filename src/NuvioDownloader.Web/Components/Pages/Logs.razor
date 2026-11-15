@@ -44,7 +44,7 @@
                 <article class="log-entry">
                     <div class="log-entry-meta">
                         <span class="badge @SeverityClass(entry.Severity)">@entry.Severity</span>
-                        <time datetime="@entry.Timestamp.ToString("O")">@entry.Timestamp.ToLocalTime().ToString("g")</time>
+                        <time datetime="@entry.Timestamp.ToString("O")" data-local-time="@entry.Timestamp.ToString("O")" data-local-time-format="datetime">@entry.Timestamp.ToString("O")</time>
                         @if (!string.IsNullOrWhiteSpace(entry.MovieTitle))
                         {
                             <span>· @entry.MovieTitle</span>

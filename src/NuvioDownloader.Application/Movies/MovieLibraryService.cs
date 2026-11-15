@@ -12,6 +12,16 @@ public sealed class MovieLibraryService(ILibrarySnapshotStore snapshots, IManage
         return CombineManagedMovies(snapshot.Movies.Select(movie => new MovieLibraryItem(movie, null)), managed);
     }
 
+    public async Task<MovieLibraryPage> QueryMoviesAsync(int offset, int limit, string? search, bool? savedOnly, CancellationToken cancellationToken = default)
+    {
+        var all = await GetMoviesAsync(cancellationToken);
+        var filtered = all.Where(item => (savedOnly is null || item.IsSaved == savedOnly)
+            && (string.IsNullOrWhiteSpace(search) || item.Movie.Title.Contains(search, StringComparison.OrdinalIgnoreCase)
+                || item.Movie.ContentId.Contains(search, StringComparison.OrdinalIgnoreCase))).ToArray();
+        var page = filtered.Skip(Math.Max(offset, 0)).Take(Math.Clamp(limit, 1, 200)).ToArray();
+        return new MovieLibraryPage(page, Math.Max(offset, 0), Math.Clamp(limit, 1, 200), filtered.Length);
+    }
+
     public static IReadOnlyList<MovieLibraryItem> CombineManagedMovies(
         IEnumerable<MovieLibraryItem> libraryMovies,
         IReadOnlyList<ManagedMovieFile> managed)
@@ -37,3 +47,4 @@ public sealed class MovieLibraryService(ILibrarySnapshotStore snapshots, IManage
 }
 
 public sealed record MovieLibraryItem(SavedMovie Movie, ManagedMovieFile? ManagedFile, bool IsSaved = true);
+public sealed record MovieLibraryPage(IReadOnlyList<MovieLibraryItem> Items, int Offset, int Limit, int Total);

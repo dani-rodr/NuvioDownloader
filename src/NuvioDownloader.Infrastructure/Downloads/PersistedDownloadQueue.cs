@@ -14,6 +14,7 @@ internal sealed class PersistedDownloadQueue
     private readonly string _directory;
     private readonly string _path;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private bool _legacyProjectionCleanupDone;
 
     private readonly IDbContextFactory<LibraryDbContext> _contexts;
 
@@ -161,6 +162,7 @@ internal sealed class PersistedDownloadQueue
             var imported = await ReadLegacyJsonCoreAsync(cancellationToken);
             await SyncSqliteAsync(imported, cancellationToken);
             DeleteLegacyProjection();
+            _legacyProjectionCleanupDone = true;
             return imported;
         }
 
@@ -169,7 +171,11 @@ internal sealed class PersistedDownloadQueue
         if (marker.ImportedRecords != jobs.Count || jobs.Count > MaximumJobs || jobs.Any(job => !IsValid(job))
             || jobs.Select(job => job.ContentId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != jobs.Count)
             throw new InvalidDataException("The SQLite download recovery state is invalid; refusing to requeue work.");
-        DeleteLegacyProjection();
+        if (!_legacyProjectionCleanupDone)
+        {
+            DeleteLegacyProjection();
+            _legacyProjectionCleanupDone = true;
+        }
         return jobs;
     }
 
@@ -261,18 +267,39 @@ internal sealed class PersistedDownloadQueue
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new PersistedState(1, jobs.ToList()), JsonOptions);
         var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        await db.DownloadRecovery.ExecuteDeleteAsync(cancellationToken);
-        db.DownloadRecovery.AddRange(jobs.Select(job => new DownloadRecoveryRow
+        var existing = await db.DownloadRecovery.ToDictionaryAsync(row => row.ContentId, StringComparer.OrdinalIgnoreCase, cancellationToken);
+        var incoming = jobs.ToDictionary(job => job.ContentId, StringComparer.OrdinalIgnoreCase);
+        foreach (var (contentId, row) in existing)
         {
-            ContentId = job.ContentId,
-            MovieId = job.Id,
-            Title = job.Title,
-            ReleaseInfo = job.ReleaseInfo,
-            AddedAt = job.AddedAt,
-            StagingFileName = job.StagingFileName,
-            BytesReceived = job.BytesReceived,
-            Cancelled = job.Cancelled
-        }));
+            if (!incoming.ContainsKey(contentId)) db.DownloadRecovery.Remove(row);
+        }
+        foreach (var job in jobs)
+        {
+            if (existing.TryGetValue(job.ContentId, out var row))
+            {
+                row.MovieId = job.Id;
+                row.Title = job.Title;
+                row.ReleaseInfo = job.ReleaseInfo;
+                row.AddedAt = job.AddedAt;
+                row.StagingFileName = job.StagingFileName;
+                row.BytesReceived = job.BytesReceived;
+                row.Cancelled = job.Cancelled;
+            }
+            else
+            {
+                db.DownloadRecovery.Add(new DownloadRecoveryRow
+                {
+                    ContentId = job.ContentId,
+                    MovieId = job.Id,
+                    Title = job.Title,
+                    ReleaseInfo = job.ReleaseInfo,
+                    AddedAt = job.AddedAt,
+                    StagingFileName = job.StagingFileName,
+                    BytesReceived = job.BytesReceived,
+                    Cancelled = job.Cancelled
+                });
+            }
+        }
         var marker = await db.LegacyStateImports.SingleOrDefaultAsync(row => row.Component == "download-queue", cancellationToken);
         if (marker is null)
         {

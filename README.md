@@ -2,7 +2,7 @@
 
 A .NET 11 Blazor Web App for manually managing saved **movies only** from a Nuvio library. It displays the last complete library snapshot and local storage state, lets an administrator request downloads from eligible cached AIOStreams sources, and can delete only files registered as managed by this application.
 
-Nuvio remains the preferred library/client. Library refresh is detection-only: it does not edit Nuvio, automatically download, or delete local files when a movie is unsaved. Jellyfin and Home Assistant values are reserved configuration placeholders; the app makes no calls to those services.
+Nuvio remains the preferred library/client. Library refresh is detection-only: it does not edit Nuvio, automatically download, or delete local files when a movie is unsaved. Jellyfin and Home Assistant integrations are not included.
 
 ## Requirements
 
@@ -70,7 +70,7 @@ tests/
   NuvioDownloader.Tests/
 ```
 
-The Web App uses Blazor Interactive Server rendering; its JSON API uses built-in ASP.NET Core MVC controllers. `nuvio.db` in `APP_STATE_DIR` is the authority for complete movie snapshots, nonsecret estimates/settings, managed-file records, requested-download recovery, bounded events, and opaque cache generations/fences. Legacy JSON files are validated one-time import sources, not ongoing stores. Credentials, stream candidates/URLs, headers, and raw API responses are not persisted in SQLite. The existing database schema is retained; the removed Changes UI no longer writes membership history.
+The Web App uses Blazor Interactive Server rendering, Razor Pages for login/logout, and feature-specific ASP.NET Core MVC controllers for its JSON API. All presentation timestamps are converted in the browser using its local timezone, with `Asia/Manila` as the fallback; stored values remain offset-aware and date-only display does not shift dates. `nuvio.db` in `APP_STATE_DIR` is the authority for complete movie snapshots, nonsecret estimates/settings, managed-file records, requested-download recovery, bounded events, and opaque cache generations/fences. Legacy JSON files are validated one-time import sources, not ongoing stores. Credentials, stream candidates/URLs, headers, and raw API responses are not persisted in SQLite. The existing database schema is retained; the removed Changes UI no longer writes membership history.
 
 The app authenticates every application page and interactive operation with the configured Administrator role; only minimal static assets, generic health checks, and login are anonymous. Login and credential submission require verified HTTPS. Behind a TLS proxy, forwarded headers are trusted only from exact `TRUSTED_PROXY_IPS` values and one hop; never trust the whole LAN. Cloudflare Access is optional defense in depth, not a substitute for app authentication.
 

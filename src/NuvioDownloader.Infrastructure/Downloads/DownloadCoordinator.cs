@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Net.Http.Headers;
 using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
@@ -17,14 +16,13 @@ public sealed class DownloadCoordinator(
     IMovieSourceResolver sourceResolver,
     IManagedMovieStorage storage,
     IVideoFileValidator videoFileValidator,
-    IHttpClientFactory httpClientFactory,
+    SafeDownloadTransport downloadTransport,
     IOptions<MediaOptions> mediaOptions,
     IApplicationEventLog eventLog,
     IMaintenanceGate maintenanceGate,
     ILibrarySnapshotStore librarySnapshots,
     IDbContextFactory<LibraryDbContext> databaseContexts) : BackgroundService, IDownloadCoordinator
 {
-    public const string HttpClientName = "download";
     private const long ProgressUpdateIntervalBytes = 2 * 1024 * 1024;
     private readonly Channel<QueuedDownload> _queue = Channel.CreateBounded<QueuedDownload>(new BoundedChannelOptions(20)
     {
@@ -435,8 +433,7 @@ public sealed class DownloadCoordinator(
         Func<long, Task> checkpointProgressAsync,
         CancellationToken cancellationToken)
     {
-        var client = httpClientFactory.CreateClient(HttpClientName);
-        using var response = await SendFollowingSafeRedirectsAsync(client, candidate, cancellationToken);
+        using var response = await downloadTransport.SendAsync(candidate, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
             throw new HttpRequestException($"The selected source returned HTTP {(int)response.StatusCode}.", null, response.StatusCode);
@@ -516,70 +513,6 @@ public sealed class DownloadCoordinator(
         SetJob(movie, DownloadStatus.Completed, received, totalBytes ?? received, null);
         await eventLog.WriteAsync("Information", "download.published", "Download validated and published to managed storage.", movie.ContentId, movie.Title);
     }
-
-    private static async Task<HttpResponseMessage> SendFollowingSafeRedirectsAsync(
-        HttpClient client,
-        DownloadCandidate candidate,
-        CancellationToken cancellationToken)
-    {
-        var currentUri = candidate.Url;
-        var originalUri = candidate.Url;
-        for (var redirectCount = 0; redirectCount <= 5; redirectCount++)
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("*/*"));
-            request.Headers.UserAgent.ParseAdd("NuvioDownloader/0.1");
-
-            if (SameOrigin(originalUri, currentUri))
-            {
-                foreach (var (name, value) in candidate.RequestHeaders)
-                {
-                    if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
-                        || name.Equals("Cookie", StringComparison.OrdinalIgnoreCase)
-                        || name.Equals("Referer", StringComparison.OrdinalIgnoreCase)
-                        || name.Equals("Origin", StringComparison.OrdinalIgnoreCase)
-                        || name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)
-                        || name.Equals("Accept", StringComparison.OrdinalIgnoreCase))
-                    {
-                        request.Headers.TryAddWithoutValidation(name, value);
-                    }
-                }
-            }
-
-            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            if (!IsRedirect(response.StatusCode))
-            {
-                return response;
-            }
-
-            var location = response.Headers.Location;
-            response.Dispose();
-            if (location is null || redirectCount == 5)
-            {
-                throw new HttpRequestException("The source returned an invalid or excessive redirect response.");
-            }
-
-            currentUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
-            if (currentUri.Scheme != Uri.UriSchemeHttps)
-            {
-                throw new HttpRequestException("The source redirected to a non-HTTPS address; the download was stopped.");
-            }
-        }
-
-        throw new HttpRequestException("The source returned too many redirects.");
-    }
-
-    private static bool SameOrigin(Uri left, Uri right) =>
-        left.Scheme.Equals(right.Scheme, StringComparison.OrdinalIgnoreCase)
-        && left.Host.Equals(right.Host, StringComparison.OrdinalIgnoreCase)
-        && left.Port == right.Port;
-
-    private static bool IsRedirect(System.Net.HttpStatusCode statusCode) =>
-        statusCode is System.Net.HttpStatusCode.MovedPermanently
-            or System.Net.HttpStatusCode.Redirect
-            or System.Net.HttpStatusCode.RedirectMethod
-            or System.Net.HttpStatusCode.TemporaryRedirect
-            or System.Net.HttpStatusCode.PermanentRedirect;
 
     private sealed record QueuedDownload(SavedMovie Movie, CancellationTokenSource Cancellation);
 
