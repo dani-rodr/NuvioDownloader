@@ -48,7 +48,7 @@ public sealed class JellyfinLibraryClient(
         var current = await configurationStore.GetActiveAsync(cancellationToken);
         if (current.Configuration is null || current.Generation != generation) return [];
         var suppressed = locallyDeletedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return rows.Where(row => !suppressed.Contains(row.ItemId)).Select(ToMovie).ToArray();
+        return rows.Select(row => ToMovie(row) with { IsLocallyDeleted = suppressed.Contains(row.ItemId) }).ToArray();
     }
 
     public async Task<JellyfinSyncStatus> GetStatusAsync(CancellationToken cancellationToken = default)
