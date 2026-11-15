@@ -122,7 +122,8 @@ public sealed class JellyfinLibraryClientTests
             {
                 await db.Database.OpenConnectionAsync();
                 await using var command = db.Database.GetDbConnection().CreateCommand();
-                command.CommandText = "SELECT (SELECT COUNT(*) FROM JellyfinMovies), (SELECT COUNT(*) FROM JellyfinLocalDeletions);";
+                command.CommandText = "SELECT (SELECT COUNT(*) FROM JellyfinMovies WHERE Generation = $generation), (SELECT COUNT(*) FROM JellyfinLocalDeletions WHERE Generation = $generation);";
+                command.Parameters.Add(new Microsoft.Data.Sqlite.SqliteParameter("$generation", generations.Current.JellyfinGeneration));
                 await using var reader = await command.ExecuteReaderAsync();
                 Assert.True(await reader.ReadAsync());
                 Assert.Equal(1L, reader.GetInt64(0));
