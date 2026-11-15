@@ -57,7 +57,7 @@
 - [x] Render cached Nuvio movies and locally managed movies without a remote request on page navigation; keep removed local files accessible.
 - [x] Enforce saved membership from the current complete local snapshot at queue admission and serialize admission against snapshot commits; recovery of already persisted user-requested jobs remains separate.
 - [x] Add startup/one-minute-default configurable/manual library checking, coalescing, bounded retry backoff, atomic successful snapshots, first-run baseline, and retained add/remove history.
-- [x] Add the off-by-default Auto-manage control: queue new saves only, cancel removed automatic jobs, delete auto-managed files after two successful absent snapshots, and reclaim space oldest-saved-first without touching manual downloads. Deployed revision `8eea92a` to LXC 106 through the restricted updater at `sha256:c5e8d4543838314f7dde6d6b7415a12fab87b08772345c48d7b03a55ccf773c1`; readiness passed and the post-update acknowledgment was Released with zero active operations.
+- [x] Add the off-by-default Auto-manage control: queue eligible saved movies, cancel removed automatic jobs, delete any registered managed file after two successful absent snapshots, and reclaim space oldest-saved-first using automatic files only. Expanded backfill/removal behavior passes focused and full tests; deployment requires a separate coordinated rollout.
 - [x] Persist five-minute source-size summaries and context-scoped initial-check state; scan saved, not-local movies with at most two concurrent source searches, and retry unavailable sources using persisted capped backoff. Add explicit selected-size checks and generation-scoped invalidation. Never persist stream candidates, URLs, credentials, or headers.
 - [ ] Complete migration-security review for unsupported/unknown schema adoption, corruption/read-only behavior, and readiness reporting. The Changes UI/history feature was removed; its persisted legacy table is retained but no longer written.
 - [x] Run `tests/test_web_authentication.py` in this WSL environment through Windows `python.exe` + `dotnet.exe`, with isolated Windows temporary state and explicitly forwarded synthetic environment.
@@ -108,7 +108,7 @@
 
 ## Automatic saved-movie management
 
-- [x] Add opt-in polling reconciliation for movies saved after Auto-manage is enabled; failed/incomplete snapshots fail closed, unsaves require two successful snapshots, and profile changes rebaseline.
-- [x] Restrict unsave deletion and oldest-first storage eviction to app-registered automatic downloads; preserve manual files and suppress re-download of still-saved evicted or known-unavailable movies.
-- [x] Persist ownership, removal confirmations, no-backfill recovery state, and profile-scoped suppression; cover the behavior with focused worker, storage, and download tests.
+- [x] Add opt-in polling reconciliation for eligible currently saved and future movies; failed/incomplete snapshots fail closed, unsaves require two successful snapshots, and profile changes rebaseline.
+- [x] Restrict unsave deletion to registered app-managed files and oldest-first storage eviction to automatic downloads; suppress re-download of still-saved evicted or known-unavailable movies.
+- [x] Persist ownership, removal confirmations, recovery state, and profile-scoped suppression; cover the behavior with focused worker, storage, and download tests.
 - [ ] Observe normal Nuvio polling/removal and token refresh behavior in production before considering any expansion beyond this explicitly opt-in feature.

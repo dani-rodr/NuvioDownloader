@@ -13,40 +13,41 @@ namespace NuvioDownloader.Tests;
 public sealed class AutoManageSavedMoviesWorkerTests
 {
     [Fact]
-    public async Task ReconcileAsync_UsesNoBackfillAndRequiresTwoSuccessfulAbsentSnapshots()
+    public async Task ReconcileAsync_QueuesExistingSavesAndDeletesAnyManagedFileAfterTwoAbsentSnapshots()
     {
         var root = Path.Combine(Path.GetTempPath(), "nuvio-auto-manage-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
             var timestamp = DateTimeOffset.UtcNow;
-            var backlog = Movie("tt0000001", timestamp.AddDays(-2));
+            var unsaved = Movie("tt0000001", timestamp.AddDays(-2));
             var newlySaved = Movie("tt0000002", timestamp.AddDays(-1));
+            var alreadySaved = Movie("tt0000003", timestamp.AddDays(-3));
             var settings = new FakeSettingsStore { Enabled = true };
-            var library = new FakeLibrary { Snapshot = Snapshot([backlog], timestamp) };
+            var library = new FakeLibrary { Snapshot = Snapshot([unsaved, alreadySaved], timestamp) };
             var downloads = new FakeDownloads();
             var storage = new FakeStorage
             {
-                Files = [new ManagedMovieFile(backlog.ContentId, "Old automatic", "old.mkv", Path.Combine(root, "old.mkv"), 100,
-                    timestamp.AddDays(-3), DateTime.UtcNow, IsAutomaticallyManaged: true, NuvioAddedAt: timestamp.AddDays(-3))]
+                Files = [new ManagedMovieFile(unsaved.ContentId, "Old manual", "old.mkv", Path.Combine(root, "old.mkv"), 100,
+                    timestamp.AddDays(-3), DateTime.UtcNow)]
             };
             var worker = CreateWorker(root, library, settings, downloads, storage, new FakeJellyfin());
 
-            await worker.ReconcileAsync(CancellationToken.None); // enabling baseline: no backfill
-            Assert.Empty(downloads.Queued);
+            await worker.ReconcileAsync(CancellationToken.None); // enabling/recovery queues all existing saved movies
+            Assert.Equal([alreadySaved.ContentId], downloads.Queued.Select(movie => movie.ContentId));
 
-            library.Snapshot = Snapshot([backlog, newlySaved], timestamp.AddMinutes(1));
+            library.Snapshot = Snapshot([unsaved, alreadySaved, newlySaved], timestamp.AddMinutes(1));
             await worker.ReconcileAsync(CancellationToken.None);
-            Assert.Equal([newlySaved.ContentId], downloads.Queued.Select(movie => movie.ContentId));
+            Assert.Equal(new[] { alreadySaved.ContentId, newlySaved.ContentId }, downloads.Queued.Select(movie => movie.ContentId));
 
-            library.Snapshot = Snapshot([newlySaved], timestamp.AddMinutes(2));
+            library.Snapshot = Snapshot([alreadySaved, newlySaved], timestamp.AddMinutes(2));
             await worker.ReconcileAsync(CancellationToken.None);
             Assert.Equal(0, storage.DeleteCount);
 
-            library.Snapshot = Snapshot([newlySaved], timestamp.AddMinutes(3));
+            library.Snapshot = Snapshot([alreadySaved, newlySaved], timestamp.AddMinutes(3));
             await worker.ReconcileAsync(CancellationToken.None);
             Assert.Equal(1, storage.DeleteCount);
-            Assert.Contains(backlog.ContentId, downloads.Cancelled);
+            Assert.Contains(unsaved.ContentId, downloads.Cancelled);
         }
         finally { Directory.Delete(root, recursive: true); }
     }
@@ -62,6 +63,8 @@ public sealed class AutoManageSavedMoviesWorkerTests
             var saved = Movie("tt1000001", now.AddDays(-1));
             var unavailable = Movie("tt1000002", now);
             var checks = new FakeSourceChecks();
+            checks.Checks[saved.ContentId] = new InitialSourceCheck(saved.ContentId,
+                InitialSourceCheckStatus.NoSources, null, now.AddMinutes(-1), 1, now.AddMinutes(5));
             checks.Checks[unavailable.ContentId] = new InitialSourceCheck(unavailable.ContentId,
                 InitialSourceCheckStatus.NoSources, null, now.AddMinutes(-1), 1, now.AddMinutes(5));
             var library = new FakeLibrary { Snapshot = Snapshot([saved], now) };
@@ -79,7 +82,7 @@ public sealed class AutoManageSavedMoviesWorkerTests
     }
 
     [Fact]
-    public async Task ReconcileAsync_RecoversNewSavesAfterRestartWithoutBackfill()
+    public async Task ReconcileAsync_QueuesAllSavedMoviesAfterRestart()
     {
         var root = Path.Combine(Path.GetTempPath(), "nuvio-auto-recovery-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -95,7 +98,7 @@ public sealed class AutoManageSavedMoviesWorkerTests
 
             await worker.ReconcileAsync(CancellationToken.None);
 
-            Assert.Equal([newSave.ContentId], downloads.Queued.Select(movie => movie.ContentId));
+            Assert.Equal(new[] { oldSave.ContentId, newSave.ContentId }, downloads.Queued.Select(movie => movie.ContentId).Order(StringComparer.Ordinal));
         }
         finally { Directory.Delete(root, recursive: true); }
     }

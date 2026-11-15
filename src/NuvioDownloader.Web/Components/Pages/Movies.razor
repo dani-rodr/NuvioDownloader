@@ -10,7 +10,7 @@
         <div>
             <p class="eyebrow">NUVIO LIBRARY</p>
             <h1>Movies</h1>
-            <p class="muted">Download saved movies manually, or turn on Auto-manage for new saves and locally managed files.</p>
+            <p class="muted">Download saved movies manually, or turn on Auto-manage to queue eligible saved movies and manage locally stored files.</p>
         </div>
         <div class="sync-actions">
         @if (_syncingJellyfin)
@@ -513,14 +513,14 @@
         {
             if (_libraryStatus?.HasSuccessfulSnapshot != true)
             {
-                _batchMessage = "Auto-manage can only be enabled after a complete Nuvio snapshot is available, so existing saved movies remain a baseline.";
+                _batchMessage = "Auto-manage can only be enabled after a complete Nuvio snapshot is available.";
                 return;
             }
             bool confirmed;
             try
             {
                 confirmed = await JavaScript.InvokeAsync<bool>("confirm",
-                    "Enable Auto-manage? Nuvio will be checked first to establish a baseline; existing saves will not be queued. The app will delete automatically downloaded movies after two successful checks confirm they were unsaved, and may remove the oldest automatically downloaded movies when storage is needed. Manually downloaded and unregistered files are not eligible.");
+                    "Enable Auto-manage? Eligible movies already saved and future saves will be queued unless they are already local, active, or known to have no sources. Any movie file registered as managed by this app, including manual downloads, may be deleted after two successful Nuvio checks confirm it was unsaved. If storage is needed, only automatically managed files may be evicted, oldest saved first. Unregistered files are never eligible.");
             }
             catch (JSException) { _batchMessage = "Confirmation is unavailable; Auto-manage remains off."; return; }
             if (!confirmed) return;

@@ -78,17 +78,12 @@ public sealed class AutoManageSavedMoviesWorker(
         await CancelAutomaticJobsNotSavedAsync(current, cancellationToken);
         var profileGeneration = generations.Current.ProfileGeneration;
 
-        // Enabling the feature or starting with it enabled establishes a no-backfill baseline.
+        // On enable or restart, reconcile every currently saved movie; present local files and active jobs are excluded.
         if (_previousSaved is null)
         {
-            if (settings.Settings.AutoManageEnabledAt is { } enabledAt
-                && string.Equals(settings.Settings.AutoManageProfileGeneration, profileGeneration, StringComparison.Ordinal))
-            {
-                var missedWhileStopped = snapshot.Movies
-                    .Where(movie => movie.FirstSeenAt is { } firstSeenAt && firstSeenAt > enabledAt)
-                    .ToArray();
-                await QueueAddedMoviesAsync(missedWhileStopped, cancellationToken);
-            }
+            if (!string.Equals(settings.Settings.AutoManageProfileGeneration, profileGeneration, StringComparison.Ordinal))
+                await ResetMissingCountersAsync(cancellationToken);
+            await QueueAddedMoviesAsync(snapshot.Movies, cancellationToken);
             _previousSaved = current;
             _lastSuccessfulCheck = succeededAt;
             _profileGeneration = profileGeneration;
@@ -101,6 +96,7 @@ public sealed class AutoManageSavedMoviesWorker(
             _lastSuccessfulCheck = succeededAt;
             _profileGeneration = profileGeneration;
             await ResetMissingCountersAsync(cancellationToken);
+            await QueueAddedMoviesAsync(snapshot.Movies, cancellationToken);
             return;
         }
         if (_lastSuccessfulCheck == succeededAt) return;
@@ -113,7 +109,7 @@ public sealed class AutoManageSavedMoviesWorker(
         await QueueAddedMoviesAsync(addedMovies, cancellationToken);
 
         var managed = await storage.GetManagedMoviesAsync(cancellationToken);
-        var autoManaged = managed.Where(item => item.IsAutomaticallyManaged)
+        var managedById = managed
             .ToDictionary(item => item.ContentId, StringComparer.OrdinalIgnoreCase);
         var deletedAny = false;
         foreach (var contentId in removed)
@@ -122,16 +118,14 @@ public sealed class AutoManageSavedMoviesWorker(
             await suppressions.ClearAsync(contentId, cancellationToken);
         }
 
-        foreach (var movie in autoManaged.Values)
+        foreach (var movie in managedById.Values)
         {
             var contentId = movie.ContentId;
             var confirmations = current.Contains(contentId)
                 ? 0
                 : removed.Contains(contentId, StringComparer.OrdinalIgnoreCase)
                     ? 1
-                    : movie.AutoManageMissingPolls > 0
-                        ? Math.Min(movie.AutoManageMissingPolls + 1, 2)
-                        : 0;
+                    : Math.Min(movie.AutoManageMissingPolls + 1, 2);
             if (confirmations != movie.AutoManageMissingPolls)
                 await storage.SetAutoManageMissingPollsAsync(contentId, confirmations, cancellationToken);
             if (confirmations < 2 || current.Contains(contentId)) continue;
@@ -140,12 +134,12 @@ public sealed class AutoManageSavedMoviesWorker(
             {
                 await storage.DeleteManagedMovieAsync(contentId, cancellationToken);
                 deletedAny = true;
-                await WriteEventSafelyAsync("Information", "auto-manage.unsaved-deleted", "Automatically managed movie removed after two successful Nuvio checks confirmed it was unsaved.", contentId, cancellationToken: cancellationToken);
+                await WriteEventSafelyAsync("Information", "auto-manage.unsaved-deleted", "App-managed movie removed after two successful Nuvio checks confirmed it was unsaved.", contentId, cancellationToken: cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch
             {
-                await WriteEventSafelyAsync("Warning", "auto-manage.delete-failed", "An automatically managed movie could not be safely deleted.", contentId, cancellationToken: cancellationToken);
+                await WriteEventSafelyAsync("Warning", "auto-manage.delete-failed", "An app-managed movie could not be safely deleted.", contentId, cancellationToken: cancellationToken);
             }
         }
 
@@ -239,7 +233,7 @@ public sealed class AutoManageSavedMoviesWorker(
         try
         {
             var movies = await storage.GetManagedMoviesAsync(cancellationToken);
-            foreach (var movie in movies.Where(item => item.IsAutomaticallyManaged && item.AutoManageMissingPolls > 0))
+            foreach (var movie in movies.Where(item => item.AutoManageMissingPolls > 0))
                 await storage.SetAutoManageMissingPollsAsync(movie.ContentId, 0, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }

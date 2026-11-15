@@ -54,7 +54,7 @@ public sealed class SettingsController(
         {
             var check = await librarySnapshots.RunCheckAsync("manual", ct);
             if (!check.HasSuccessfulSnapshot || check.SafeError is not null)
-                return Conflict(new ProblemDetails { Status = 409, Title = "Auto-manage requires a successful Nuvio check to establish its no-backfill baseline." });
+                return Conflict(new ProblemDetails { Status = 409, Title = "Auto-manage requires a successful Nuvio check before it can queue saved movies." });
         }
         var updated = current.Settings with { AutoManageSavedMovies = input.Enabled };
         await settings.SaveAsync(updated, ct);
