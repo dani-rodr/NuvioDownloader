@@ -180,7 +180,7 @@ public sealed class SqliteManagedMovieRegistry(IDbContextFactory<LibraryDbContex
                 || movie.DownloadedAt.Offset != TimeSpan.Zero
                 || movie.AutoManageMissingPolls is < 0 or > 2
                 || (movie.IsAutomaticallyManaged && movie.NuvioAddedAt is null)
-                || (!movie.IsAutomaticallyManaged && (movie.NuvioAddedAt is not null || movie.AutoManageMissingPolls != 0))
+                || (!movie.IsAutomaticallyManaged && movie.NuvioAddedAt is not null)
                 || (movie.NuvioAddedAt is { Offset: var offset } && offset != TimeSpan.Zero))
                 throw new InvalidDataException("The managed-file registry contains an invalid entry.");
 

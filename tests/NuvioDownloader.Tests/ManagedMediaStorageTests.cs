@@ -88,6 +88,34 @@ public sealed class ManagedMediaStorageTests
     }
 
     [Fact]
+    public async Task SetAutoManageMissingPolls_PersistsConfirmationsForManualManagedFiles()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "media"));
+            var storage = await CreateStorageAsync(root);
+            var movie = new SavedMovie("library-row", "tt1234570", "Manual Download", "2024", DateTimeOffset.UtcNow, null, null);
+            var candidate = new DownloadCandidate(new Uri("https://example.invalid/movie.mkv"), "movie.mkv", "test", 4, true, false, new Dictionary<string, string>());
+            var stagingPath = storage.CreateStagingPath(movie.ContentId);
+            await File.WriteAllBytesAsync(stagingPath, [1, 2, 3, 4]);
+            var published = await storage.PublishAsync(movie, candidate, stagingPath, 4);
+
+            await storage.SetAutoManageMissingPollsAsync(movie.ContentId, 1);
+            var firstConfirmation = Assert.Single(await storage.GetManagedMoviesAsync());
+            Assert.False(firstConfirmation.IsAutomaticallyManaged);
+            Assert.Equal(1, firstConfirmation.AutoManageMissingPolls);
+
+            await storage.SetAutoManageMissingPollsAsync(movie.ContentId, 2);
+            var secondConfirmation = Assert.Single(await storage.GetManagedMoviesAsync());
+            Assert.False(secondConfirmation.IsAutomaticallyManaged);
+            Assert.Equal(2, secondConfirmation.AutoManageMissingPolls);
+            Assert.True(File.Exists(published.FullPath));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public async Task PublishWithProgress_ReportsCopyBytesBeforeFinishing()
     {
         var root = CreateTestRoot();

@@ -65,7 +65,7 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
         {
             var files = await ReadRegistryAsync(cancellationToken);
             var index = files.FindIndex(file => file.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase));
-            if (index < 0 || !files[index].IsAutomaticallyManaged) return;
+            if (index < 0) return;
             files[index] = files[index] with { AutoManageMissingPolls = missingPolls };
             await WriteRegistryAsync(files, cancellationToken);
         }
