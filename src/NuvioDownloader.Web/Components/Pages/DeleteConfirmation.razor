@@ -22,12 +22,19 @@
 {
     <div class="modal-backdrop" @onclick="OnCancel">
         <section class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="single-delete-title" @onclick:stopPropagation>
-            <h2 id="single-delete-title">@(SingleMovie.ManagedFile?.IsPresent == true ? "Delete managed local file?" : "Remove missing file record?")</h2>
+            <h2 id="single-delete-title">@(JellyfinOnly ? "Delete movie through Jellyfin?" : SingleMovie.ManagedFile?.IsPresent == true ? "Delete managed local file?" : "Remove missing file record?")</h2>
             <p>@SingleMovie.Movie.Title</p>
-            <p class="muted">Only this app-managed file record will be affected. The saved movie in Nuvio will not be removed.</p>
+            @if (JellyfinOnly)
+            {
+                <p class="muted">Jellyfin may delete the movie’s containing folder, including associated files and versions. This does not remove the saved movie from Nuvio.</p>
+            }
+            else
+            {
+                <p class="muted">Only this app-managed file record will be affected. The saved movie in Nuvio will not be removed.</p>
+            }
             <div class="confirm-actions">
-                <button class="btn btn-outline-secondary" @onclick="OnCancel">Cancel</button>
-                <button class="btn btn-outline-danger" @onclick="OnConfirmSingle">Confirm</button>
+                <button class="btn btn-outline-secondary" @onclick="OnCancel" disabled="@Busy">Cancel</button>
+                <button class="btn btn-outline-danger" @onclick="OnConfirmSingle" disabled="@Busy">@(Busy ? "Working…" : "Confirm delete")</button>
             </div>
         </section>
     </div>
@@ -37,6 +44,7 @@
     [Parameter, EditorRequired] public IReadOnlyList<NuvioDownloader.Application.Movies.MovieLibraryItem> BulkTargets { get; set; } = [];
     [Parameter] public NuvioDownloader.Application.Movies.MovieLibraryItem? SingleMovie { get; set; }
     [Parameter] public bool Busy { get; set; }
+    [Parameter] public bool JellyfinOnly { get; set; }
     [Parameter, EditorRequired] public EventCallback OnCancel { get; set; }
     [Parameter, EditorRequired] public EventCallback OnConfirmBulk { get; set; }
     [Parameter, EditorRequired] public EventCallback OnConfirmSingle { get; set; }

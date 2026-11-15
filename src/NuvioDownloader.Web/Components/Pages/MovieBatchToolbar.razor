@@ -2,17 +2,17 @@
 {
     <div class="batch-toolbar" role="region" aria-label="Bulk actions">
         <strong class="batch-count">@SelectedCount selected</strong>
-        <button class="btn btn-sm btn-primary" @onclick="OnDownload" disabled="@Busy">Download selected (@EligibleDownloadCount)</button>
+        <button class="btn btn-sm btn-primary" @onclick="OnDownload" disabled="@Busy"><svg class="mdi-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20h14v-2H5zm7-16-6 6h4v6h4v-6h4z" /></svg> Download selected (@EligibleDownloadCount)</button>
         @if (CheckingSizes)
         {
-            <button class="btn btn-sm btn-outline-warning" @onclick="OnStopSizeChecks">Stop size checks</button>
+            <button class="btn btn-sm btn-outline-warning" @onclick="OnStopSizeChecks"><svg class="mdi-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6z" /></svg> Stop size checks</button>
         }
         else
         {
-            <button class="btn btn-sm btn-outline-primary" @onclick="OnCheckSizes" disabled="@(Busy || EligibleDownloadCount == 0)">Check sizes selected</button>
+            <button class="btn btn-sm btn-outline-primary" @onclick="OnCheckSizes" disabled="@(Busy || EligibleDownloadCount == 0)"><svg class="mdi-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 3a6.5 6.5 0 1 0 3.9 11.7l5.2 5.2 1.4-1.4-5.2-5.2A6.5 6.5 0 0 0 9.5 3m0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9" /></svg> Check sizes selected</button>
         }
-        <button class="btn btn-sm btn-outline-danger" @onclick="OnDelete" disabled="@(Busy || EligibleDeleteCount == 0)">Delete local (@EligibleDeleteCount)</button>
-        <button class="btn btn-sm btn-outline-secondary" @onclick="OnClear" disabled="@Busy">Clear selection</button>
+        <button class="btn btn-sm btn-outline-danger" @onclick="OnDelete" disabled="@(Busy || EligibleDeleteCount == 0)"><svg class="mdi-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6zm13-15h-3.5l-1-1h-5l-1 1H5v2h14z" /></svg> Delete managed (@EligibleDeleteCount)</button>
+        <button class="btn btn-sm btn-outline-secondary" @onclick="OnClear" disabled="@Busy"><svg class="mdi-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m19 6.4-1.4-1.4L12 10.6 6.4 5 5 6.4l5.6 5.6L5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6z" /></svg> Clear selection</button>
     </div>
 }
 

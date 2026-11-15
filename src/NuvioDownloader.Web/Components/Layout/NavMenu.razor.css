@@ -1,12 +1,14 @@
 nav-menu { display: block; }
 .top-row { align-items: center; display: flex; min-height: 72px; padding: 1rem 1.2rem; }
 .navbar-brand { color: var(--text); font-size: 1rem; font-weight: 700; letter-spacing: -.02em; text-decoration: none; }
+.navbar-brand { align-items: center; display: inline-flex; gap: .45rem; }
+.brand-logo { height: 25px; object-fit: contain; width: auto; }
 .nav-links { display: flex; flex-direction: column; gap: .35rem; padding: .5rem .75rem; }
 .nav-item { font-size: .9rem; }
 .nav-item ::deep .nav-link { align-items: center; border: 1px solid transparent; border-radius: 9px; color: #aeb7c3; display: flex; gap: .75rem; min-height: 44px; padding: .65rem .8rem; text-decoration: none; }
 .nav-item ::deep .nav-link:hover { background: var(--surface-raised); color: var(--text); }
 .nav-item ::deep .nav-link.active { background: #1a2532; border-color: #293d55; color: #c7ddff; }
-.nav-icon { color: #818c9a; font-size: 1rem; width: 1.15rem; }
+.nav-icon { color: #818c9a; fill: currentColor; height: 1.15rem; width: 1.15rem; }
 .nav-item ::deep .nav-link.active .nav-icon { color: var(--accent); }
 .navbar-toggler { display: none; }
 .nav-signout { background: transparent; border: 1px solid transparent; cursor: pointer; font: inherit; text-align: left; width: 100%; }

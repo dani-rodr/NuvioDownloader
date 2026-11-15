@@ -4,10 +4,13 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
+using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using NuvioDownloader.Core.Jellyfin;
 using NuvioDownloader.Core.Logging;
+using NuvioDownloader.Core.Abstractions;
+using NuvioDownloader.Core.Storage;
 using NuvioDownloader.Infrastructure.Configuration;
 
 namespace NuvioDownloader.Infrastructure.Library;
@@ -18,7 +21,9 @@ public sealed class JellyfinLibraryClient(
     IOptions<JellyfinOptions> options,
     IJellyfinConfigurationStore configurationStore,
     IApplicationEventLog eventLog,
-    TimeProvider clock) : IJellyfinLibrary
+    TimeProvider clock,
+    IMaintenanceGate maintenanceGate,
+    IManagedMovieStorage storage) : IJellyfinLibrary
 {
     private const int PageSize = 200;
     private const int MaximumMovies = 25_000;
@@ -27,7 +32,9 @@ public sealed class JellyfinLibraryClient(
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly SemaphoreSlim _notificationGate = new(1, 1);
+    private readonly ConcurrentDictionary<string, byte> _uncertainDeletes = new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset _lastFullScanAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastPostPublicationSyncAt = DateTimeOffset.MinValue;
     private JellyfinOptions Options => options.Value;
 
     public async Task<IReadOnlyList<JellyfinMovie>> GetMoviesAsync(CancellationToken cancellationToken = default)
@@ -110,6 +117,22 @@ public sealed class JellyfinLibraryClient(
         finally { _syncGate.Release(); }
     }
 
+    public async Task<JellyfinSyncResult> ScanAndSyncAsync(CancellationToken cancellationToken = default)
+    {
+        var configuration = await configurationStore.GetActiveAsync(cancellationToken);
+        if (configuration.Configuration is null)
+            return new(false, 0, configuration.SafeError ?? "not-configured", null);
+        try
+        {
+            using var response = await SendAsync(configuration.Configuration, HttpMethod.Post, "/Library/Refresh", null, cancellationToken);
+        }
+        catch (HttpRequestException exception)
+        {
+            return new(false, 0, SafeErrorFor(exception.StatusCode), null);
+        }
+        return await SyncAsync(cancellationToken);
+    }
+
     public async Task<JellyfinConnectionResult> TestConnectionAsync(CancellationToken cancellationToken = default)
     {
         try
@@ -165,6 +188,7 @@ public sealed class JellyfinLibraryClient(
                     {
                         Updates = new[] { new { Path = jellyfinPath, UpdateType = "Created" } }
                     }, JsonOptions), cancellationToken);
+                    await ReconcileAfterPublicationAsync(cancellationToken);
                     return;
                 }
                 catch (HttpRequestException exception) when (exception.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented)
@@ -174,6 +198,7 @@ public sealed class JellyfinLibraryClient(
                         using var response = await SendAsync(configuration.Configuration, HttpMethod.Post, "/Library/Refresh", null, cancellationToken);
                         _lastFullScanAt = clock.GetUtcNow();
                     }
+                    await ReconcileAfterPublicationAsync(cancellationToken);
                     return;
                 }
                 catch (HttpRequestException) when (attempt == 0)
@@ -183,6 +208,156 @@ public sealed class JellyfinLibraryClient(
             }
         }
         finally { _notificationGate.Release(); }
+    }
+
+    private async Task ReconcileAfterPublicationAsync(CancellationToken cancellationToken)
+    {
+        var now = clock.GetUtcNow();
+        if (_lastPostPublicationSyncAt > now.AddMinutes(-2)) return;
+        _lastPostPublicationSyncAt = now;
+        try { await SyncAsync(cancellationToken); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch { /* The targeted notification remains best effort; periodic/manual sync can reconcile later. */ }
+    }
+
+    public async Task<JellyfinDeleteResult> DeleteMovieAsync(string contentId, string itemId, CancellationToken cancellationToken = default)
+    {
+        using var operation = maintenanceGate.EnterOperation("Jellyfin movie deletion");
+        var deleteAttempted = false;
+        if (!Guid.TryParse(itemId, out _)) return new(false, false, "target-invalid");
+        try { await storage.GetSnapshotAsync(cancellationToken); }
+        catch (StorageUnavailableException) { return new(false, false, "storage-unavailable"); }
+        if ((await storage.GetManagedMoviesAsync(cancellationToken)).Any(file =>
+                file.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)))
+            return new(false, false, "managed-file-protected");
+        var configuration = await configurationStore.GetActiveAsync(cancellationToken);
+        if (configuration.Configuration is null) return new(false, false, "not-configured");
+        var generation = configuration.Generation;
+        var deletionKey = generation + ":" + itemId;
+        if (_uncertainDeletes.ContainsKey(deletionKey))
+        {
+            var reconciliation = await SyncAsync(cancellationToken);
+            if (!reconciliation.Succeeded) return new(false, false, "delete-outcome-unknown");
+            _uncertainDeletes.TryRemove(deletionKey, out _);
+            if (!(await GetMoviesAsync(cancellationToken)).Any(movie =>
+                    movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)
+                    && movie.JellyfinItemId.Equals(itemId, StringComparison.OrdinalIgnoreCase)))
+                return new(true, true, null);
+        }
+        var cached = await GetMoviesAsync(cancellationToken);
+        if (!cached.Any(movie => movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)
+                && movie.JellyfinItemId.Equals(itemId, StringComparison.OrdinalIgnoreCase)))
+            return new(false, false, "target-changed");
+
+        try
+        {
+            using (var details = await SendAsync(configuration.Configuration, HttpMethod.Get,
+                $"/Items/{Uri.EscapeDataString(itemId)}?Fields=Path,LocationType,MediaType,IsVirtualItem,ProviderIds", null, cancellationToken, readBody: true))
+            {
+                using var document = JsonDocument.Parse(await ReadBoundedBodyAsync(details.Content, cancellationToken));
+                var root = document.RootElement;
+                if (!TryString(root, "Id", out var resolvedId) || !resolvedId.Equals(itemId, StringComparison.OrdinalIgnoreCase)
+                    || !TryString(root, "Type", out var type) || !type.Equals("Movie", StringComparison.OrdinalIgnoreCase)
+                    || !TryString(root, "LocationType", out var location) || !location.Equals("FileSystem", StringComparison.OrdinalIgnoreCase)
+                    || !TryString(root, "Path", out var path)
+                    || root.TryGetProperty("IsVirtualItem", out var virtualItem) && virtualItem.ValueKind == JsonValueKind.True)
+                    return new(false, false, "target-unsafe");
+                var resolvedContentId = root.TryGetProperty("ProviderIds", out var providerIds)
+                    && providerIds.ValueKind == JsonValueKind.Object
+                    && providerIds.TryGetProperty("Imdb", out var imdb) && imdb.ValueKind == JsonValueKind.String
+                    ? imdb.GetString() : null;
+                resolvedContentId = resolvedContentId is { Length: > 2 and <= 32 } && resolvedContentId.StartsWith("tt", StringComparison.OrdinalIgnoreCase)
+                    && resolvedContentId[2..].All(char.IsAsciiDigit) ? resolvedContentId : "jellyfin:" + itemId.ToLowerInvariant();
+                if (!resolvedContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)) return new(false, false, "target-changed");
+                var rootPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Options.JellyfinMediaRoot));
+                var fullPath = Path.GetFullPath(path);
+                var relative = Path.GetRelativePath(rootPath, fullPath);
+                if (relative is "." or ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                    || Path.IsPathRooted(relative) || !File.Exists(fullPath) || IsVideoPath(fullPath) is false || HasReparsePoint(rootPath, relative))
+                    return new(false, false, "target-unsafe");
+                var movieFolder = Path.GetDirectoryName(fullPath);
+                if (movieFolder is null || Path.GetFullPath(movieFolder).Equals(rootPath, StringComparison.Ordinal))
+                    return new(false, false, "target-unsafe");
+            }
+
+            var current = await configurationStore.GetActiveAsync(cancellationToken);
+            if (current.Configuration is null || current.Generation != generation) return new(false, false, "configuration-changed");
+            deleteAttempted = true;
+            using (await SendAsync(configuration.Configuration, HttpMethod.Delete, $"/Items/{Uri.EscapeDataString(itemId)}", null, cancellationToken)) { }
+            current = await configurationStore.GetActiveAsync(cancellationToken);
+            if (current.Configuration is null || current.Generation != generation) return new(true, false, "configuration-changed");
+            var sync = await SyncAsync(cancellationToken);
+            return new(true, sync.Succeeded, sync.Succeeded ? null : "deleted-sync-pending");
+        }
+        catch (HttpRequestException exception)
+        {
+            if (deleteAttempted)
+            {
+                var sync = await SyncAsync(cancellationToken);
+                if (sync.Succeeded && !(await GetMoviesAsync(cancellationToken)).Any(movie =>
+                        movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)
+                        && movie.JellyfinItemId.Equals(itemId, StringComparison.OrdinalIgnoreCase)))
+                    return new(true, true, null);
+                if (!sync.Succeeded)
+                {
+                    _uncertainDeletes.TryAdd(deletionKey, 0);
+                    return new(false, false, "delete-outcome-unknown");
+                }
+                return new(false, true, "delete-not-confirmed");
+            }
+            return new(false, false, SafeErrorFor(exception.StatusCode));
+        }
+        catch (IOException)
+        {
+            return new(false, false, "target-unsafe");
+        }
+        catch (JsonException)
+        {
+            return new(false, false, "target-unsafe");
+        }
+    }
+
+    private static bool IsVideoPath(string path) => Path.GetExtension(path).ToLowerInvariant() is ".mkv" or ".mp4" or ".m4v" or ".avi" or ".mov" or ".wmv" or ".webm" or ".ts" or ".m2ts";
+
+    private static bool HasReparsePoint(string root, string relative)
+    {
+        var current = root;
+        try
+        {
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
+            foreach (var segment in relative.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+            {
+                current = Path.Combine(current, segment);
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
+            }
+            return false;
+        }
+        catch (IOException) { return true; }
+        catch (UnauthorizedAccessException) { return true; }
+    }
+
+    public async Task<JellyfinImageResult?> GetPrimaryImageAsync(string itemId, CancellationToken cancellationToken = default)
+    {
+        if (!Guid.TryParse(itemId, out _) || !(await GetMoviesAsync(cancellationToken)).Any(movie =>
+                movie.JellyfinItemId.Equals(itemId, StringComparison.OrdinalIgnoreCase))) return null;
+        var configuration = await configurationStore.GetActiveAsync(cancellationToken);
+        if (configuration.Configuration is null) return null;
+        using var response = await SendAsync(configuration.Configuration, HttpMethod.Get,
+            $"/Items/{Uri.EscapeDataString(itemId)}/Images/Primary", null, cancellationToken, readBody: true);
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        if (mediaType is not ("image/jpeg" or "image/png" or "image/webp") || response.Content.Headers.ContentLength is > 5_000_000)
+            return null;
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var output = new MemoryStream();
+        var buffer = new byte[32 * 1024];
+        while (true)
+        {
+            var count = await stream.ReadAsync(buffer, cancellationToken);
+            if (count == 0) break;
+            if (output.Length + count > 5_000_000) return null;
+            await output.WriteAsync(buffer.AsMemory(0, count), cancellationToken);
+        }
+        return new(output.ToArray(), mediaType);
     }
 
     private async Task TestConnectionCoreAsync(JellyfinServerConfiguration configuration, CancellationToken cancellationToken)

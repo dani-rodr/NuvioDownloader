@@ -34,3 +34,9 @@ window.nuvioUi = {
 window.nuvioUi.formatLocalTimes();
 new MutationObserver(() => window.nuvioUi.formatLocalTimes())
     .observe(document.documentElement, { childList: true, subtree: true });
+document.addEventListener("error", event => {
+    const image = event.target;
+    if (!(image instanceof HTMLImageElement) || !image.dataset.posterFallback || image.dataset.posterFallbackUsed) return;
+    image.dataset.posterFallbackUsed = "true";
+    image.src = image.dataset.posterFallback;
+}, true);

@@ -21,6 +21,8 @@ public sealed record JellyfinSyncStatus(
 
 public sealed record JellyfinSyncResult(bool Succeeded, int MovieCount, string? SafeError, DateTimeOffset? CompletedAt);
 public sealed record JellyfinConnectionResult(bool Succeeded, string? SafeError);
+public sealed record JellyfinDeleteResult(bool Succeeded, bool SyncSucceeded, string? SafeError);
+public sealed record JellyfinImageResult(byte[] Content, string ContentType);
 
 public sealed record JellyfinServerConfiguration(string BaseUrl, string ApiKey);
 
@@ -53,6 +55,9 @@ public interface IJellyfinLibrary
     Task<IReadOnlyList<JellyfinMovie>> GetMoviesAsync(CancellationToken cancellationToken = default);
     Task<JellyfinSyncStatus> GetStatusAsync(CancellationToken cancellationToken = default);
     Task<JellyfinSyncResult> SyncAsync(CancellationToken cancellationToken = default);
+    Task<JellyfinSyncResult> ScanAndSyncAsync(CancellationToken cancellationToken = default);
     Task<JellyfinConnectionResult> TestConnectionAsync(CancellationToken cancellationToken = default);
     Task NotifyMovieCreatedAsync(string managedPath, CancellationToken cancellationToken = default);
+    Task<JellyfinDeleteResult> DeleteMovieAsync(string contentId, string itemId, CancellationToken cancellationToken = default);
+    Task<JellyfinImageResult?> GetPrimaryImageAsync(string itemId, CancellationToken cancellationToken = default);
 }

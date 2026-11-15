@@ -95,6 +95,7 @@
 - [x] Add persisted capped-backoff source retries with bounded concurrency, selected-movie storage projection, and best-effort targeted Jellyfin publication notification with a coalesced scan fallback.
 - [x] Add focused tests for movie merging, retry persistence/backoff, credential fencing, repeat-sync replacement, and preservation of complete snapshots after invalid responses.
 - [x] Complete the explicitly approved coordinated Jellyfin configuration rollout through the restricted updater; verify app readiness, applied schema migration, zero active operations, released maintenance gate, and re-enabled updater timer. A valid Jellyfin API key is still needed to verify successful sync.
+- [ ] Complete movie UI refresh, Queue/source statuses, independent Nuvio/Jellyfin sync, and confirmed Jellyfin-only folder deletion. Local implementation is underway; focused deletion safety/race tests, browser checks, full verification, and separately authorized rollout remain outstanding.
 
 ## Optional playback/deployment checks (no app integrations)
 

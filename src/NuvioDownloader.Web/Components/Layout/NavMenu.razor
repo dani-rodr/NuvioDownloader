@@ -1,13 +1,13 @@
 ﻿@rendermode InteractiveServer
 
 <div class="top-row">
-    <a class="navbar-brand" href="/movies">◈ Nuvio Downloader</a>
+    <a class="navbar-brand" href="/movies"><img class="brand-logo" src="nuvio-logo.webp" alt="Nuvio" /><span>Downloader</span></a>
 </div>
 <nav class="nav-links" aria-label="Main navigation">
-    <div class="nav-item"><NavLink class="nav-link" href="movies"><span class="nav-icon" aria-hidden="true">▣</span> Movies</NavLink></div>
-    <div class="nav-item"><NavLink class="nav-link" href="settings"><span class="nav-icon" aria-hidden="true">⚙</span> Settings</NavLink></div>
-    <div class="nav-item"><NavLink class="nav-link" href="logs"><span class="nav-icon" aria-hidden="true">≡</span> Logs</NavLink></div>
-    <div class="nav-item"><button class="nav-link nav-signout" @onclick="() => _showSignOut = true"><span class="nav-icon" aria-hidden="true">↪</span> Sign out</button></div>
+    <div class="nav-item"><NavLink class="nav-link" href="movies"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zm2 2v4h4V6zm6 0v4h6V6zm-6 6v6h12v-6z" /></svg> Movies</NavLink></div>
+    <div class="nav-item"><NavLink class="nav-link" href="settings"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m19.14 12.94.03-.94-.03-.94 2.03-1.58-2-3.46-2.45.99a7.2 7.2 0 0 0-1.63-.94L14.72 3h-4l-.37 3.07c-.59.23-1.14.55-1.63.94l-2.45-.99-2 3.46 2.03 1.58-.03.94.03.94-2.03 1.58 2 3.46 2.45-.99c.49.39 1.04.71 1.63.94L10.72 21h4l.37-3.07c.59-.23 1.14-.55 1.63-.94l2.45.99 2-3.46zM12.72 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7" /></svg> Settings</NavLink></div>
+    <div class="nav-item"><NavLink class="nav-link" href="logs"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v2H3zm0 6h18v2H3zm0 6h18v2H3z" /></svg> Logs</NavLink></div>
+    <div class="nav-item"><button class="nav-link nav-signout" @onclick="() => _showSignOut = true"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17v-3H3v-4h7V7l5 5zm3-12h7v14h-7v-2h5V7h-5z" /></svg> Sign out</button></div>
 </nav>
 
 <div class="modal-backdrop @(_showSignOut ? null : "d-none")" aria-hidden="@(!_showSignOut)" @onclick="CloseSignOut">

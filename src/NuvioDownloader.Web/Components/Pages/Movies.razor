@@ -12,6 +12,7 @@
             <h1>Movies</h1>
             <p class="muted">Download a saved movie to this machine. Downloads are never started automatically.</p>
         </div>
+        <div class="sync-actions">
         <button class="btn btn-primary refresh-button" @onclick="CheckNowAsync" disabled="@_checking">
             @if (_checking)
             {
@@ -20,9 +21,14 @@
             }
             else
             {
-                <span>Check Nuvio now</span>
+                <span>Sync Nuvio</span>
             }
         </button>
+        <button class="btn btn-outline-primary refresh-button" @onclick="SyncJellyfinAsync" disabled="@_syncingJellyfin">
+            @if (_syncingJellyfin) { <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span><span>Scanning…</span> }
+            else { <span>Sync Jellyfin</span> }
+        </button>
+        </div>
     </header>
 
     @if (_libraryStatus is not null)
@@ -107,9 +113,10 @@
                 <div class="progress-bar storage-segment-fit" style="width: @Projection.FittingMoviesPercent%" aria-hidden="true"></div>
             </div>
             <div class="projection-legend" aria-label="Storage graph legend">
-                <span><i class="projection-dot dot-used"></i>Already on disk: @FormatBytes(Projection.UsedBytes)</span>
-                <span><i class="projection-dot dot-active"></i>Downloads started: @FormatBytes(Projection.ActiveDownloadBytes)</span>
-                <span><i class="projection-dot dot-fit"></i>Saved movies that fit: @FormatBytes(Projection.FittingMovieBytes)</span>
+                <span><i class="projection-dot dot-used"></i>Used: @FormatBytes(Projection.UsedBytes)</span>
+                <span><i class="projection-dot dot-active"></i>Queued &amp; downloading: @FormatBytes(Projection.ActiveDownloadBytes)</span>
+                <span><i class="projection-dot dot-fit"></i>Potential downloads: @FormatBytes(Projection.FittingMovieBytes)</span>
+                <span><i class="projection-dot dot-free"></i>Free: @FormatBytes(Math.Max(0, _storage.TotalBytes - Projection.UsedBytes - Projection.ActiveDownloadBytes - Projection.FittingMovieBytes))</span>
             </div>
             @if (Projection.UnfitKnownMovieCount > 0)
             {
@@ -133,11 +140,12 @@
 
     <div class="list-toolbar">
         <div>
-            <h2>@(_movieView switch { 1 => "Nuvio saved", 2 => "Downloaded", _ => "All movies" }) <span class="count-pill">@VisibleMovies.Count</span></h2>
+            <h2>@(_movieView switch { 1 => "Saved", 2 => "Downloaded", 3 => "Queue", _ => "All movies" }) <span class="count-pill">@VisibleMovies.Count</span></h2>
             <div class="d-flex gap-2 mt-2" role="group" aria-label="Movie list">
                 <button class="btn btn-sm @(_movieView == 0 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 0">All movies (@_movies.Count)</button>
-                <button class="btn btn-sm @(_movieView == 1 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 1">Nuvio saved (@_movies.Count(item => item.IsSaved))</button>
+                <button class="btn btn-sm @(_movieView == 1 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 1">Saved (@_movies.Count(item => item.IsSaved))</button>
                 <button class="btn btn-sm @(_movieView == 2 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 2">Downloaded (@_movies.Count(item => item.IsDownloaded || item.ManagedFile?.IsPresent == true))</button>
+                <button class="btn btn-sm @(_movieView == 3 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 3">Queue (@_jobs.Count(job => IsQueueStatus(job.Status)))</button>
             </div>
             <div class="d-flex align-items-center gap-3 mt-2">
                 <label class="form-check-label small"><input @ref="_selectAllInput" class="form-check-input me-2" type="checkbox" checked="@AllVisibleSelected" aria-checked="@(SomeVisibleSelected ? "mixed" : AllVisibleSelected ? "true" : "false")" @onchange="ToggleAllVisible" />Select all visible</label>
@@ -184,11 +192,15 @@
                     <div class="movie-poster">
                         @if (!string.IsNullOrWhiteSpace(item.Movie.PosterUrl))
                         {
-                            <img src="@item.Movie.PosterUrl" alt="" loading="lazy" />
+                            <img src="@item.Movie.PosterUrl" alt="" loading="lazy" data-poster-fallback="@(item.IsInJellyfin && item.JellyfinItemId is not null ? $"/api/v1/jellyfin/items/{Uri.EscapeDataString(item.JellyfinItemId)}/primary-image" : string.Empty)" />
+                        }
+                        else if (item.IsInJellyfin && item.JellyfinItemId is not null)
+                        {
+                            <img src="/api/v1/jellyfin/items/@Uri.EscapeDataString(item.JellyfinItemId)/primary-image" alt="" loading="lazy" />
                         }
                         else
                         {
-                            <span aria-hidden="true">▶</span>
+                            <svg class="poster-placeholder mdi-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 19V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2M5 5h14v9l-3.5-3.5-4 5L9 12.5 5 18z" /></svg>
                         }
                     </div>
                     <div class="movie-info">
@@ -205,6 +217,10 @@
                                 <span class="meta-separator">·</span><span>Removed from Nuvio</span>
                             }
                         </div>
+                        @if (!string.IsNullOrWhiteSpace(item.Movie.Description))
+                        {
+                            <p class="movie-description">@item.Movie.Description</p>
+                        }
                         @if (job?.Status is DownloadStatus.Downloading or DownloadStatus.Validating)
                         {
                             <div class="download-progress">
@@ -222,17 +238,17 @@
                     <div class="movie-status">
                         @if (item.IsDownloaded)
                         {
-                            <span class="status-badge status-ready">Available</span>
+                            <span class="status-badge status-ready">Downloaded</span>
                             @if (item.ManagedFile?.IsPresent == true) { <span class="muted small">@FormatBytes(item.ManagedFile.SizeBytes)</span> }
                         }
                         else if (item.ManagedFile is not null)
                         {
-                            <span class="status-badge @(item.ManagedFile.IsPresent ? "status-ready" : "status-error")">@(item.ManagedFile.IsPresent ? "Available" : "Missing")</span>
+                            <span class="status-badge @(item.ManagedFile.IsPresent ? "status-ready" : "status-error")">@(item.ManagedFile.IsPresent ? "Downloaded" : "Missing file")</span>
                             <span class="muted small">@FormatBytes(item.ManagedFile.SizeBytes)</span>
                         }
                         else
                         {
-                            <span class="status-badge @StatusClass(job)">@StatusText(job)</span>
+                            <span class="status-badge @StatusClass(job)">@StatusText(job, item.Movie.ContentId)</span>
                         }
                     </div>
                     @if (item.IsSaved && !item.IsDownloaded)
@@ -291,16 +307,20 @@
                     <div class="movie-actions">
                         @if (item.ManagedFile is not null)
                         {
-                            <button class="btn btn-outline-danger btn-sm" aria-label="@(item.ManagedFile.IsPresent ? $"Delete managed file for {item.Movie.Title}" : $"Remove managed-file record for {item.Movie.Title}")" title="@(item.ManagedFile.IsPresent ? "Delete managed file" : "Remove managed-file record")" @onclick:stopPropagation="true" @onclick="() => DeleteAsync(item.Movie)">@(item.ManagedFile.IsPresent ? "▣" : "×") <span class="visually-hidden">@(item.ManagedFile.IsPresent ? "Delete local" : "Remove record")</span></button>
+                            <button class="btn btn-outline-danger btn-sm" aria-label="@(item.ManagedFile.IsPresent ? $"Delete managed file for {item.Movie.Title}" : $"Remove managed-file record for {item.Movie.Title}")" @onclick:stopPropagation="true" @onclick="() => DeleteAsync(item.Movie)">@(item.ManagedFile.IsPresent ? "Delete" : "Remove record")</button>
                         }
                         else if (job?.Status is DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
                         {
-                            <button class="btn btn-outline-secondary btn-sm" aria-label="Cancel download for @item.Movie.Title" title="Cancel download" @onclick:stopPropagation="true" @onclick="() => CancelAsync(item.Movie.ContentId)">× <span class="visually-hidden">Cancel</span></button>
+                            <button class="btn btn-outline-secondary btn-sm" aria-label="Cancel download for @item.Movie.Title" @onclick:stopPropagation="true" @onclick="() => CancelAsync(item.Movie.ContentId)">Cancel</button>
+                        }
+                        else if (item.IsInJellyfin && item.ManagedFile is null)
+                        {
+                            <button class="btn btn-outline-danger btn-sm" aria-label="Delete Jellyfin movie @item.Movie.Title" @onclick:stopPropagation="true" @onclick="() => DeleteAsync(item.Movie)">Delete</button>
                         }
                         else if (item.IsSaved && !item.IsDownloaded)
                         {
-                            <button class="btn btn-outline-primary btn-sm" aria-label="Check source for @item.Movie.Title" title="Check source" @onclick:stopPropagation="true" @onclick="() => CheckSourceAsync(item.Movie)" disabled="@_previewing.Contains(item.Movie.ContentId)">⌕ <span class="visually-hidden">Check source</span></button>
-                            <button class="btn btn-primary btn-sm" aria-label="@(job?.Status is DownloadStatus.NoSources or DownloadStatus.Failed or DownloadStatus.Cancelled ? $"Retry download for {item.Movie.Title}" : $"Download {item.Movie.Title}")" title="Download" @onclick:stopPropagation="true" @onclick="() => DownloadAsync(item.Movie)">↓ <span class="visually-hidden">@(job?.Status is DownloadStatus.NoSources or DownloadStatus.Failed or DownloadStatus.Cancelled ? "Retry" : "Download")</span></button>
+                            <button class="btn btn-outline-primary btn-sm" aria-label="Check source for @item.Movie.Title" @onclick:stopPropagation="true" @onclick="() => CheckSourceAsync(item.Movie)" disabled="@_previewing.Contains(item.Movie.ContentId)">Check source</button>
+                            <button class="btn btn-primary btn-sm" aria-label="@(job?.Status is DownloadStatus.NoSources or DownloadStatus.Failed or DownloadStatus.Cancelled ? $"Retry download for {item.Movie.Title}" : $"Download {item.Movie.Title}")" @onclick:stopPropagation="true" @onclick="() => DownloadAsync(item.Movie)">Download</button>
                         }
                         else
                         {
@@ -317,6 +337,7 @@
     [Inject] private MovieLibraryService Library { get; set; } = default!;
     [Inject] private IManagedMovieStorage Storage { get; set; } = default!;
     [Inject] private IDownloadCoordinator Downloads { get; set; } = default!;
+    [Inject] private IJellyfinLibrary Jellyfin { get; set; } = default!;
     [Inject] private IMovieSourcePreviewService SourcePreviews { get; set; } = default!;
     [Inject] private ISourceSizeEstimateStore SizeEstimates { get; set; } = default!;
     [Inject] private Microsoft.Extensions.Options.IOptions<NuvioDownloader.Infrastructure.Configuration.MediaOptions> MediaOptions { get; set; } = default!;
@@ -327,6 +348,7 @@
     private IReadOnlyList<DownloadJobSnapshot> _jobs = [];
     private bool _loading;
     private bool _checking;
+    private bool _syncingJellyfin;
     private int _movieView;
     private bool _sizeBatchRunning;
     private CancellationTokenSource? _sizeBatchCancellation;
@@ -344,6 +366,7 @@
     private readonly HashSet<string> _selectedIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _showBulkDelete;
     private bool _batchRunning;
+    private bool _singleDeleteBusy;
     private ElementReference _selectAllInput;
     private bool? _lastIndeterminateState;
     private string? _batchMessage;
@@ -366,12 +389,27 @@
         .Where(item => _bulkDeleteIds.Contains(item.Movie.ContentId) && item.ManagedFile is not null)
         .ToArray();
 
-    private IReadOnlyList<MovieLibraryItem> VisibleMovies => _movies.Where(item => _movieView switch
+    private IReadOnlyList<MovieLibraryItem> VisibleMovies
     {
-        1 => item.IsSaved,
-        2 => item.IsDownloaded || item.ManagedFile?.IsPresent == true,
-        _ => true
-    }).ToArray();
+        get
+        {
+            var visible = _movies.Where(item => _movieView switch
+            {
+                1 => item.IsSaved,
+                2 => item.IsDownloaded || item.ManagedFile?.IsPresent == true,
+                3 => IsQueueStatus(JobFor(item.Movie.ContentId)?.Status),
+                _ => true
+            }).ToList();
+            if (_movieView == 3)
+            {
+                var represented = visible.Select(item => item.Movie.ContentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                visible.AddRange(_jobs.Where(job => IsQueueStatus(job.Status) && represented.Add(job.ContentId))
+                    .Select(job => new MovieLibraryItem(new SavedMovie(job.ContentId, job.ContentId, job.Title,
+                        string.Empty, job.UpdatedAt, null, null), null, false)));
+            }
+            return visible;
+        }
+    }
     private bool AllVisibleSelected => VisibleMovies.Count > 0 && VisibleMovies.All(item => _selectedIds.Contains(item.Movie.ContentId));
     private bool SomeVisibleSelected => VisibleMovies.Any(item => _selectedIds.Contains(item.Movie.ContentId)) && !AllVisibleSelected;
     private StorageProjection Projection => _storage is null
@@ -556,6 +594,22 @@
         }
     }
 
+    private async Task SyncJellyfinAsync()
+    {
+        if (_syncingJellyfin) return;
+        _syncingJellyfin = true;
+        _error = null;
+        try
+        {
+            var result = await Jellyfin.ScanAndSyncAsync(_lifetime.Token);
+            if (!result.Succeeded) _error = result.SafeError == "not-configured" ? "Jellyfin is not configured." : "Jellyfin sync did not complete; the last complete snapshot is still shown.";
+            else _batchMessage = "Jellyfin scan requested and the current indexed snapshot refreshed. Jellyfin may still be indexing changes; sync again if an item has not appeared yet.";
+            await RefreshAsync();
+        }
+        catch (Exception exception) { _error = SafeMessage(exception); }
+        finally { _syncingJellyfin = false; }
+    }
+
     private async Task DownloadAsync(SavedMovie movie)
     {
         if (_movies.All(item => !item.IsSaved || !string.Equals(item.Movie.ContentId, movie.ContentId, StringComparison.OrdinalIgnoreCase)))
@@ -677,7 +731,13 @@
             _batchErrors = result.Failures.Select(failure => $"{failure.Title}: {SafeMessage(failure.Error)}").ToList();
             _batchMessage = $"{(isDelete ? "Deletion" : "Download queueing")} finished: {result.SucceededContentIds.Count} succeeded, {result.SkippedCount} skipped, {_batchErrors.Count} failed.";
             _jobs = Downloads.GetJobs();
-            if (isDelete) await RefreshLocalStateAsync(_lifetime.Token);
+            if (isDelete && result.SucceededContentIds.Count > 0)
+            {
+                var sync = await Jellyfin.ScanAndSyncAsync(_lifetime.Token);
+                if (!sync.Succeeded) _batchMessage += " Jellyfin library reconciliation is pending; use Sync Jellyfin after server recovery.";
+                else _batchMessage += " Jellyfin scan requested; its index may take time to reflect the deletions.";
+                await RefreshLocalStateAsync(_lifetime.Token);
+            }
         }
         finally
         {
@@ -788,12 +848,38 @@
 
     private async Task ConfirmSingleDeleteAsync()
     {
-        var movie = _singleDeleteMovie?.Movie;
-        if (movie is null) return;
-        _singleDeleteMovie = null;
+        var target = _singleDeleteMovie;
+        var movie = target?.Movie;
+        if (movie is null || target is null) return;
+        _singleDeleteBusy = true;
         try
         {
-            await Storage.DeleteManagedMovieAsync(movie.ContentId, _lifetime.Token);
+            if (target.ManagedFile is not null)
+            {
+                await Storage.DeleteManagedMovieAsync(movie.ContentId, _lifetime.Token);
+                var sync = await Jellyfin.ScanAndSyncAsync(_lifetime.Token);
+                if (!sync.Succeeded) _batchMessage = "Managed file deleted. Jellyfin library reconciliation is pending; use Sync Jellyfin after server recovery.";
+                else _batchMessage = "Managed file deleted. Jellyfin scan requested; its index may take time to reflect the deletion.";
+            }
+            else if (target.IsInJellyfin && target.JellyfinItemId is not null)
+            {
+                if (IsQueueStatus(JobFor(movie.ContentId)?.Status))
+                    throw new InvalidOperationException("Cancel or wait for this movie's download before deleting it through Jellyfin.");
+                // Recheck host-created storage identity markers immediately before the destructive Jellyfin request.
+                await Storage.GetSnapshotAsync(_lifetime.Token);
+                var result = await Jellyfin.DeleteMovieAsync(movie.ContentId, target.JellyfinItemId, _lifetime.Token);
+                if (result.SafeError == "delete-outcome-unknown")
+                {
+                    _singleDeleteMovie = null;
+                    _batchMessage = "Jellyfin deletion outcome is uncertain. Don’t retry until Sync Jellyfin completes and the movie’s current status has been checked.";
+                    await RefreshAsync();
+                    return;
+                }
+                if (!result.Succeeded) throw new InvalidOperationException("Jellyfin did not delete the selected movie. Refresh the library and review the item before retrying.");
+                if (!result.SyncSucceeded) _batchMessage = "Movie deleted through Jellyfin. Library status refresh is pending; sync Jellyfin to reconcile the list.";
+            }
+            else return;
+            _singleDeleteMovie = null;
             await RefreshAsync();
         }
         catch (Exception exception)
@@ -801,6 +887,7 @@
             _error = SafeMessage(exception);
             _storageUnavailable = exception is StorageUnavailableException;
         }
+        finally { _singleDeleteBusy = false; }
     }
 
     private async Task PollJobsAsync(CancellationToken cancellationToken)
@@ -870,17 +957,25 @@
     private DownloadJobSnapshot? JobFor(string contentId) =>
         _jobs.FirstOrDefault(job => string.Equals(job.ContentId, contentId, StringComparison.OrdinalIgnoreCase));
 
-    private static string StatusText(DownloadJobSnapshot? job) => job?.Status switch
+    private string StatusText(DownloadJobSnapshot? job, string contentId) => job?.Status switch
     {
         DownloadStatus.Queued => "Queued",
         DownloadStatus.Paused => "Paused for maintenance",
         DownloadStatus.Searching => "Finding source",
         DownloadStatus.Downloading => "Downloading",
         DownloadStatus.Validating => "Validating file",
-        DownloadStatus.NoSources or DownloadStatus.Failed => "Source unavailable",
+        DownloadStatus.NoSources => "Source unavailable",
+        DownloadStatus.Failed => "Download failed",
         DownloadStatus.Cancelled => "Cancelled",
         DownloadStatus.Completed => "Download complete",
-        _ => "Not downloaded"
+        _ => _previewing.Contains(contentId) ? "Checking sources"
+            : _previews.TryGetValue(contentId, out var preview) ? preview.Status switch
+            {
+                MovieSourcePreviewStatus.Available => "Available to download",
+                MovieSourcePreviewStatus.NoSources => "Source unavailable",
+                _ => "Not checked"
+            }
+            : "Not checked"
     };
 
     private static string StatusClass(DownloadJobSnapshot? job) => job?.Status switch
@@ -895,6 +990,8 @@
         job.TotalBytes is > 0 ? (int)Math.Clamp(job.BytesReceived * 100d / job.TotalBytes.Value, 0, 100) : 0;
 
     private static long SaturatingAdd(long left, long right) => right > long.MaxValue - left ? long.MaxValue : left + right;
+
+    private static bool IsQueueStatus(DownloadStatus? status) => status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating or DownloadStatus.Paused;
 
     private static string FormatBytes(long value)
     {
@@ -929,5 +1026,6 @@
 }
 
 <DeleteConfirmation BulkTargets="@(_showBulkDelete ? BulkDeleteTargets : Array.Empty<MovieLibraryItem>())"
-                    SingleMovie="@_singleDeleteMovie" Busy="@_batchRunning"
+                    SingleMovie="@_singleDeleteMovie" Busy="@(_batchRunning || _singleDeleteBusy)"
+                    JellyfinOnly="@(_singleDeleteMovie is { ManagedFile: null, IsInJellyfin: true })"
                     OnCancel="CancelDeleteDialog" OnConfirmBulk="DeleteSelectedAsync" OnConfirmSingle="ConfirmSingleDeleteAsync" />
