@@ -7,7 +7,7 @@ namespace NuvioDownloader.Infrastructure.Library;
 public sealed class CacheGenerationStore
 {
     private static readonly JsonSerializerOptions AcknowledgmentJsonOptions = new(JsonSerializerDefaults.Web);
-    private const int SchemaVersion = 2;
+    private const int SchemaVersion = 3;
     private static readonly HashSet<string> ResolvedCredentialStatuses = new(StringComparer.Ordinal)
     {
         "CredentialsApplied", "CredentialsRolledBack", "CredentialRequestInvalid", "DeferredBusy",
@@ -19,12 +19,12 @@ public sealed class CacheGenerationStore
     private readonly string _databasePath;
     private CacheGenerations _current;
 
-    public CacheGenerationStore(string stateRoot, string initialProfileGeneration, string initialSourceGeneration)
+    public CacheGenerationStore(string stateRoot, string initialProfileGeneration, string initialSourceGeneration, string initialJellyfinGeneration = "default")
     {
         var directory = Path.GetFullPath(stateRoot);
         _legacyPath = Path.Combine(directory, "cache-generations.json");
         _databasePath = Path.Combine(directory, "nuvio.db");
-        _current = ReadOrInitialize(initialProfileGeneration, initialSourceGeneration);
+        _current = ReadOrInitialize(initialProfileGeneration, initialSourceGeneration, initialJellyfinGeneration);
     }
 
     public CacheGenerations Current
@@ -37,10 +37,11 @@ public sealed class CacheGenerationStore
 
     public bool IsLibraryTrusted => Current.PendingRequestId is null || !Current.PendingLibrary;
     public bool AreSourcesTrusted => Current.PendingRequestId is null || !Current.PendingSources && !Current.PendingLibrary;
+    public bool IsJellyfinTrusted => Current.PendingRequestId is null || !Current.PendingJellyfin;
 
-    public void Rotate(bool library, bool sources)
+    public void Rotate(bool library, bool sources, bool jellyfin = false)
     {
-        if (!library && !sources) return;
+        if (!library && !sources && !jellyfin) return;
         lock (_sync)
         {
             if (_current.PendingRequestId is not null)
@@ -50,16 +51,18 @@ public sealed class CacheGenerationStore
             var next = _current with
             {
                 ProfileGeneration = library ? Guid.NewGuid().ToString("N") : _current.ProfileGeneration,
-                SourceGeneration = sources ? Guid.NewGuid().ToString("N") : _current.SourceGeneration
+                SourceGeneration = sources ? Guid.NewGuid().ToString("N") : _current.SourceGeneration,
+                JellyfinGeneration = jellyfin ? Guid.NewGuid().ToString("N") : _current.JellyfinGeneration,
+                ConfiguredJellyfinGeneration = jellyfin ? Guid.NewGuid().ToString("N") : _current.ConfiguredJellyfinGeneration
             };
             WriteAtomically(next);
             _current = next;
         }
     }
 
-    public void BeginCredentialChange(string requestId, bool library, bool sources)
+    public void BeginCredentialChange(string requestId, bool library, bool sources, bool jellyfin = false)
     {
-        if (!library && !sources) return;
+        if (!library && !sources && !jellyfin) return;
         if (!System.Text.RegularExpressions.Regex.IsMatch(requestId, "^[0-9a-f]{32}$"))
         {
             throw new InvalidOperationException("The credential request identifier is invalid.");
@@ -76,7 +79,10 @@ public sealed class CacheGenerationStore
                 SourceGeneration = sources ? Guid.NewGuid().ToString("N") : _current.SourceGeneration,
                 PendingRequestId = requestId,
                 PendingLibrary = library,
-                PendingSources = sources
+                PendingSources = sources,
+                PendingJellyfin = jellyfin,
+                JellyfinGeneration = jellyfin ? Guid.NewGuid().ToString("N") : _current.JellyfinGeneration,
+                ConfiguredJellyfinGeneration = jellyfin ? Guid.NewGuid().ToString("N") : _current.ConfiguredJellyfinGeneration
             };
             WriteAtomically(next);
             _current = next;
@@ -101,7 +107,7 @@ public sealed class CacheGenerationStore
                     || !DateTimeOffset.TryParse(acknowledgment.UpdatedAt, out var updatedAt)
                     || updatedAt > DateTimeOffset.UtcNow.AddMinutes(2)) return false;
 
-                var next = _current with { PendingRequestId = null, PendingLibrary = false, PendingSources = false };
+                var next = _current with { PendingRequestId = null, PendingLibrary = false, PendingSources = false, PendingJellyfin = false };
                 WriteAtomically(next);
                 _current = next;
                 return true;
@@ -113,7 +119,7 @@ public sealed class CacheGenerationStore
         }
     }
 
-    private CacheGenerations ReadOrInitialize(string profileGeneration, string sourceGeneration)
+    private CacheGenerations ReadOrInitialize(string profileGeneration, string sourceGeneration, string jellyfinGeneration)
     {
         var stateDirectory = Path.GetDirectoryName(_legacyPath)!;
         RejectPathLinks(stateDirectory);
@@ -142,28 +148,32 @@ public sealed class CacheGenerationStore
         else
         {
             value = new CacheGenerations(SchemaVersion, Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N"),
-                profileGeneration, sourceGeneration);
+                profileGeneration, sourceGeneration, JellyfinGeneration: Guid.NewGuid().ToString("N"), ConfiguredJellyfinGeneration: jellyfinGeneration);
         }
 
-        if (value.SchemaVersion is not (1 or SchemaVersion)
+        if (value.SchemaVersion is < 1 or > SchemaVersion
             || !Valid(value.ProfileGeneration) || !Valid(value.SourceGeneration)
             || !Valid(value.ConfiguredProfileGeneration) || !Valid(value.ConfiguredSourceGeneration)
+            || !Valid(value.JellyfinGeneration) || !Valid(value.ConfiguredJellyfinGeneration)
             || (value.PendingRequestId is not null && (!System.Text.RegularExpressions.Regex.IsMatch(value.PendingRequestId, "^[0-9a-f]{32}$")
-                || !value.PendingLibrary && !value.PendingSources))
-            || (value.PendingRequestId is null && (value.PendingLibrary || value.PendingSources)))
+                || !value.PendingLibrary && !value.PendingSources && !value.PendingJellyfin))
+            || (value.PendingRequestId is null && (value.PendingLibrary || value.PendingSources || value.PendingJellyfin)))
         {
             throw new InvalidOperationException("The local cache-generation state is corrupt or unsupported. Refusing to reuse cached account data.");
         }
 
         if (!string.Equals(value.ConfiguredProfileGeneration, profileGeneration, StringComparison.Ordinal)
-            || !string.Equals(value.ConfiguredSourceGeneration, sourceGeneration, StringComparison.Ordinal))
+            || !string.Equals(value.ConfiguredSourceGeneration, sourceGeneration, StringComparison.Ordinal)
+            || !string.Equals(value.ConfiguredJellyfinGeneration, jellyfinGeneration, StringComparison.Ordinal))
         {
             value = value with
             {
                 ProfileGeneration = value.ConfiguredProfileGeneration == profileGeneration ? value.ProfileGeneration : Guid.NewGuid().ToString("N"),
                 SourceGeneration = value.ConfiguredSourceGeneration == sourceGeneration ? value.SourceGeneration : Guid.NewGuid().ToString("N"),
+                JellyfinGeneration = value.ConfiguredJellyfinGeneration == jellyfinGeneration ? value.JellyfinGeneration : Guid.NewGuid().ToString("N"),
                 ConfiguredProfileGeneration = profileGeneration,
                 ConfiguredSourceGeneration = sourceGeneration,
+                ConfiguredJellyfinGeneration = jellyfinGeneration,
                 SchemaVersion = SchemaVersion
             };
             WriteAtomically(value);
@@ -302,6 +312,9 @@ public sealed record CacheGenerations(
     string ConfiguredSourceGeneration,
     string? PendingRequestId = null,
     bool PendingLibrary = false,
-    bool PendingSources = false);
+    bool PendingSources = false,
+    string JellyfinGeneration = "default",
+    string ConfiguredJellyfinGeneration = "default",
+    bool PendingJellyfin = false);
 
 public sealed record CredentialCacheAcknowledgment(int SchemaVersion, string RequestId, string Status, bool Resolved, string UpdatedAt);

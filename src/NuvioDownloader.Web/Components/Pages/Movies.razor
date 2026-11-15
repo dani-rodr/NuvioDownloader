@@ -133,10 +133,11 @@
 
     <div class="list-toolbar">
         <div>
-            <h2>@(_showLocalOnly ? "Locally downloaded" : "Saved in Nuvio") <span class="count-pill">@VisibleMovies.Count</span></h2>
+            <h2>@(_movieView switch { 1 => "Nuvio saved", 2 => "Downloaded", _ => "All movies" }) <span class="count-pill">@VisibleMovies.Count</span></h2>
             <div class="d-flex gap-2 mt-2" role="group" aria-label="Movie list">
-                <button class="btn btn-sm @(!_showLocalOnly ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _showLocalOnly = false">Saved in Nuvio (@_movies.Count(item => item.IsSaved))</button>
-                <button class="btn btn-sm @(_showLocalOnly ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _showLocalOnly = true">Local only (@_movies.Count(item => !item.IsSaved))</button>
+                <button class="btn btn-sm @(_movieView == 0 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 0">All movies (@_movies.Count)</button>
+                <button class="btn btn-sm @(_movieView == 1 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 1">Nuvio saved (@_movies.Count(item => item.IsSaved))</button>
+                <button class="btn btn-sm @(_movieView == 2 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 2">Downloaded (@_movies.Count(item => item.IsDownloaded || item.ManagedFile?.IsPresent == true))</button>
             </div>
             <div class="d-flex align-items-center gap-3 mt-2">
                 <label class="form-check-label small"><input @ref="_selectAllInput" class="form-check-input me-2" type="checkbox" checked="@AllVisibleSelected" aria-checked="@(SomeVisibleSelected ? "mixed" : AllVisibleSelected ? "true" : "false")" @onchange="ToggleAllVisible" />Select all visible</label>
@@ -168,7 +169,7 @@
     }
     else if (VisibleMovies.Count == 0 && _error is null)
     {
-        <div class="empty-state">@(_showLocalOnly ? "No local-only managed movies are available." : _libraryStatus?.HasSuccessfulSnapshot == true ? "No Nuvio-saved movies were found." : "The initial Nuvio library check has not completed yet.")</div>
+        <div class="empty-state">@(_movieView == 2 ? "No downloaded movies are available." : _libraryStatus?.HasSuccessfulSnapshot == true ? "No movies were found in this view." : "The initial Nuvio library check has not completed yet.")</div>
     }
     else
     {
@@ -321,7 +322,7 @@
     private IReadOnlyList<DownloadJobSnapshot> _jobs = [];
     private bool _loading;
     private bool _checking;
-    private bool _showLocalOnly;
+    private int _movieView;
     private bool _sizeBatchRunning;
     private CancellationTokenSource? _sizeBatchCancellation;
     private LibraryCheckStatus? _libraryStatus;
@@ -348,7 +349,7 @@
     private IReadOnlyList<MovieLibraryItem> EligibleDownloads => _movies
         .Where(item => _selectedIds.Contains(item.Movie.ContentId)
             && item.IsSaved
-            && BulkMovieEligibility.CanDownload(item.ManagedFile is not null, JobFor(item.Movie.ContentId)?.Status))
+            && BulkMovieEligibility.CanDownload(item.ManagedFile is not null, JobFor(item.Movie.ContentId)?.Status, item.IsDownloaded))
         .ToArray();
 
     private IReadOnlyList<MovieLibraryItem> EligibleDeletes => _movies
@@ -360,7 +361,12 @@
         .Where(item => _bulkDeleteIds.Contains(item.Movie.ContentId) && item.ManagedFile is not null)
         .ToArray();
 
-    private IReadOnlyList<MovieLibraryItem> VisibleMovies => _movies.Where(item => item.IsSaved != _showLocalOnly).ToArray();
+    private IReadOnlyList<MovieLibraryItem> VisibleMovies => _movies.Where(item => _movieView switch
+    {
+        1 => item.IsSaved,
+        2 => item.IsDownloaded || item.ManagedFile?.IsPresent == true,
+        _ => true
+    }).ToArray();
     private bool AllVisibleSelected => VisibleMovies.Count > 0 && VisibleMovies.All(item => _selectedIds.Contains(item.Movie.ContentId));
     private bool SomeVisibleSelected => VisibleMovies.Any(item => _selectedIds.Contains(item.Movie.ContentId)) && !AllVisibleSelected;
     private StorageProjection Projection => _storage is null

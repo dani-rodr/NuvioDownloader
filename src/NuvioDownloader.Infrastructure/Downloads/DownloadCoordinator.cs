@@ -7,6 +7,7 @@ using NuvioDownloader.Core.Abstractions;
 using NuvioDownloader.Core.Downloads;
 using NuvioDownloader.Core.Movies;
 using NuvioDownloader.Core.Logging;
+using NuvioDownloader.Core.Jellyfin;
 using NuvioDownloader.Infrastructure.Configuration;
 using NuvioDownloader.Infrastructure.Library;
 
@@ -21,7 +22,8 @@ public sealed class DownloadCoordinator(
     IApplicationEventLog eventLog,
     IMaintenanceGate maintenanceGate,
     ILibrarySnapshotStore librarySnapshots,
-    IDbContextFactory<LibraryDbContext> databaseContexts) : BackgroundService, IDownloadCoordinator
+    IDbContextFactory<LibraryDbContext> databaseContexts,
+    IJellyfinLibrary? jellyfin = null) : BackgroundService, IDownloadCoordinator
 {
     private const long ProgressUpdateIntervalBytes = 2 * 1024 * 1024;
     private readonly Channel<QueuedDownload> _queue = Channel.CreateBounded<QueuedDownload>(new BoundedChannelOptions(20)
@@ -44,7 +46,20 @@ public sealed class DownloadCoordinator(
         await _recoveryReady.Task.WaitAsync(cancellationToken);
         using var operation = maintenanceGate.EnterOperation("download queue admission");
         await librarySnapshots.AdmitSavedMovieAsync(movie.ContentId,
-            admissionToken => EnqueueCurrentSavedMovieAsync(movie, admissionToken), cancellationToken);
+            async admissionToken =>
+            {
+                if (jellyfin is not null)
+                {
+                    var status = await jellyfin.GetStatusAsync(admissionToken);
+                    if (status.Configured)
+                    {
+                        var local = await jellyfin.GetMoviesAsync(admissionToken);
+                        if (local.Any(item => item.ContentId.Equals(movie.ContentId, StringComparison.OrdinalIgnoreCase)))
+                            throw new InvalidOperationException("This movie is already available in Jellyfin.");
+                    }
+                }
+                await EnqueueCurrentSavedMovieAsync(movie, admissionToken);
+            }, cancellationToken);
     }
 
     private async Task EnqueueCurrentSavedMovieAsync(SavedMovie movie, CancellationToken cancellationToken)
@@ -509,9 +524,15 @@ public sealed class DownloadCoordinator(
 
         SetJob(movie, DownloadStatus.Validating, received, totalBytes, null);
         await videoFileValidator.ValidateAsync(stagingPath, cancellationToken);
-        await storage.PublishAsync(movie, candidate, stagingPath, received, cancellationToken);
+        var published = await storage.PublishAsync(movie, candidate, stagingPath, received, cancellationToken);
         SetJob(movie, DownloadStatus.Completed, received, totalBytes ?? received, null);
         await eventLog.WriteAsync("Information", "download.published", "Download validated and published to managed storage.", movie.ContentId, movie.Title);
+        if (jellyfin is not null)
+        {
+            try { await jellyfin.NotifyMovieCreatedAsync(published.FullPath, cancellationToken); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+            catch { await eventLog.WriteAsync("Warning", "jellyfin.index-notification-failed", "Jellyfin could not be notified about the published movie; periodic library sync will retry indexing.", movie.ContentId, movie.Title); }
+        }
     }
 
     private sealed record QueuedDownload(SavedMovie Movie, CancellationTokenSource Cancellation);

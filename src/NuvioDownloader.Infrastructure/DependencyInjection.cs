@@ -62,10 +62,19 @@ public static class DependencyInjection
         services.Configure<LibraryCheckOptions>(options => options.IntervalMinutes = (int)libraryCheckMinutes);
         var profileGeneration = configuration["NUVIO_LIBRARY_PROFILE_GENERATION"] ?? "default";
         var sourceGeneration = configuration["AIOSTREAMS_SOURCE_GENERATION"] ?? "default";
+        var jellyfinGeneration = configuration["JELLYFIN_LIBRARY_GENERATION"] ?? "default";
         ValidateGeneration(profileGeneration, "NUVIO_LIBRARY_PROFILE_GENERATION");
         ValidateGeneration(sourceGeneration, "AIOSTREAMS_SOURCE_GENERATION");
+        ValidateGeneration(jellyfinGeneration, "JELLYFIN_LIBRARY_GENERATION");
         var stateRoot = Path.GetFullPath(configuration["APP_STATE_DIR"] ?? "./data/state");
-        services.AddSingleton(new CacheGenerationStore(stateRoot, profileGeneration, sourceGeneration));
+        services.AddSingleton(new CacheGenerationStore(stateRoot, profileGeneration, sourceGeneration, jellyfinGeneration));
+        services.Configure<JellyfinOptions>(options =>
+        {
+            options.BaseUrl = configuration["JELLYFIN_BASE_URL"] ?? string.Empty;
+            options.ApiKey = configuration["JELLYFIN_API_KEY"] ?? string.Empty;
+            options.MediaRoot = configuration["MEDIA_ROOT"] ?? "./data/media/movies";
+            options.JellyfinMediaRoot = configuration["JELLYFIN_MEDIA_ROOT"] ?? "/media/movies";
+        });
         services.Configure<MaintenanceControlOptions>(options =>
         {
             options.RequestPath = configuration["APP_MAINTENANCE_REQUEST_PATH"]
@@ -91,6 +100,8 @@ public static class DependencyInjection
             client.Timeout = Timeout.InfiniteTimeSpan;
         }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddSingleton<SafeDownloadTransport>();
+        services.AddHttpClient("jellyfin", client => client.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
         services.AddSingleton<INuvioLibraryClient, NuvioApiClient>();
         services.AddSingleton<IMovieSourceResolver, AioStreamsSourceResolver>();
@@ -116,6 +127,8 @@ public static class DependencyInjection
         }.ToString();
         services.AddDbContextFactory<LibraryDbContext>(options => options.UseSqlite(connectionString, sqlite => sqlite.CommandTimeout(10)));
         services.AddSingleton<ILibrarySnapshotStore, SqliteLibrarySnapshotStore>();
+        services.AddSingleton<NuvioDownloader.Core.Jellyfin.IJellyfinLibrary, JellyfinLibraryClient>();
+        services.AddHostedService<JellyfinSyncWorker>();
         services.AddSingleton<ISourceSizeEstimateStore, SqliteSourceSizeEstimateStore>();
         services.AddSingleton<ILibraryCheckPreferencesStore, SqliteLibraryCheckPreferencesStore>();
         services.AddSingleton(TimeProvider.System);

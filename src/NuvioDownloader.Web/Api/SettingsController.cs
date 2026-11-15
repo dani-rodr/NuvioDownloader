@@ -20,7 +20,8 @@ public sealed class SettingsController(
         return Ok(new { updatePreferences = saved.Settings, saved.IsCorrupt, saved.IsMissing,
             libraryCheckIntervalMinutes = await libraryChecks.GetIntervalMinutesAsync(ct), updateStatus = updater,
             integrations = new { nuvio = new { emailConfigured = Configured("NUVIO_EMAIL"), passwordConfigured = Configured("NUVIO_PASSWORD"), apiKeyConfigured = Configured("NUVIO_API_KEY") },
-                aioStreams = new { manifestUrlConfigured = Configured("AIOSTREAMS_MANIFEST_URL"), uuidConfigured = Configured("AIOSTREAMS_USER_UUID"), passwordConfigured = Configured("AIOSTREAMS_USER_PASSWORD") } } });
+                aioStreams = new { manifestUrlConfigured = Configured("AIOSTREAMS_MANIFEST_URL"), uuidConfigured = Configured("AIOSTREAMS_USER_UUID"), passwordConfigured = Configured("AIOSTREAMS_USER_PASSWORD") },
+                jellyfin = new { serverConfigured = Configured("JELLYFIN_BASE_URL"), apiKeyConfigured = Configured("JELLYFIN_API_KEY") } } });
     }
 
     [HttpPut("library")]
@@ -40,8 +41,8 @@ public sealed class SettingsController(
     [HttpPut("integrations")]
     public async Task<IActionResult> SaveCredentials([FromBody] CredentialBatch input, CancellationToken ct)
     {
-        var allowed = new HashSet<string>(StringComparer.Ordinal) { "NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY", "AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD" };
-        if (input.Changes is null || input.Clear is null || input.Changes.Count + input.Clear.Count is < 1 or > 6
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY", "AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD", "JELLYFIN_BASE_URL", "JELLYFIN_API_KEY" };
+        if (input.Changes is null || input.Clear is null || input.Changes.Count + input.Clear.Count is < 1 or > 8
             || input.Changes.Keys.Any(key => !allowed.Contains(key)) || input.Clear.Any(key => !allowed.Contains(key))
             || input.Changes.Keys.Intersect(input.Clear, StringComparer.Ordinal).Any()) return BadRequest();
         return Accepted(value: new { requestId = await credentials.SubmitAsync(input.Changes, input.Clear, ct), status = "Queued" });

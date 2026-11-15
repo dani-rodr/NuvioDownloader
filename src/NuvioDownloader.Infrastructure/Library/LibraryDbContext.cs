@@ -27,6 +27,8 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
     internal DbSet<ApplicationEventRow> ApplicationEvents => Set<ApplicationEventRow>();
     internal DbSet<UpdateOperationRow> UpdateOperations => Set<UpdateOperationRow>();
     internal DbSet<LegacyStateImportRow> LegacyStateImports => Set<LegacyStateImportRow>();
+    internal DbSet<JellyfinMovieRow> JellyfinMovies => Set<JellyfinMovieRow>();
+    internal DbSet<JellyfinSyncStateRow> JellyfinSyncState => Set<JellyfinSyncStateRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -165,6 +167,31 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.Property(row => row.Component).HasMaxLength(32);
             entity.Property(row => row.SourceSha256).HasMaxLength(64).IsRequired();
             entity.Property(row => row.ImportedAt).HasConversion(UtcTicksConverter);
+        });
+        modelBuilder.Entity<JellyfinMovieRow>(entity =>
+        {
+            entity.ToTable("JellyfinMovies");
+            entity.HasKey(row => row.ContentId);
+            entity.Property(row => row.ContentId).HasMaxLength(512).UseCollation("NOCASE");
+            entity.Property(row => row.Generation).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.ItemId).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.Title).HasMaxLength(2048).IsRequired();
+            entity.Property(row => row.ReleaseInfo).HasMaxLength(256).IsRequired();
+            entity.Property(row => row.PosterTag).HasMaxLength(256);
+            entity.Property(row => row.Description).HasMaxLength(8192);
+            entity.Property(row => row.ItemPath).HasMaxLength(4096);
+            entity.Property(row => row.AddedAt).HasConversion(UtcTicksConverter);
+            entity.Property(row => row.SyncedAt).HasConversion(UtcTicksConverter);
+        });
+        modelBuilder.Entity<JellyfinSyncStateRow>(entity =>
+        {
+            entity.ToTable("JellyfinSyncState");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).ValueGeneratedNever();
+            entity.Property(row => row.Generation).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.LastAttemptAt).HasConversion(NullableUtcTicksConverter);
+            entity.Property(row => row.LastSucceededAt).HasConversion(NullableUtcTicksConverter);
+            entity.Property(row => row.SafeError).HasMaxLength(64);
         });
     }
 
@@ -311,4 +338,28 @@ internal sealed class LegacyStateImportRow
     public string SourceSha256 { get; set; } = string.Empty;
     public int ImportedRecords { get; set; }
     public DateTimeOffset ImportedAt { get; set; }
+}
+
+internal sealed class JellyfinMovieRow
+{
+    public string ContentId { get; set; } = string.Empty;
+    public string Generation { get; set; } = string.Empty;
+    public string ItemId { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string ReleaseInfo { get; set; } = string.Empty;
+    public DateTimeOffset AddedAt { get; set; }
+    public string? PosterTag { get; set; }
+    public string? Description { get; set; }
+    public string? ItemPath { get; set; }
+    public DateTimeOffset SyncedAt { get; set; }
+}
+
+internal sealed class JellyfinSyncStateRow
+{
+    public int Id { get; set; } = 1;
+    public string Generation { get; set; } = string.Empty;
+    public DateTimeOffset? LastAttemptAt { get; set; }
+    public DateTimeOffset? LastSucceededAt { get; set; }
+    public string? SafeError { get; set; }
+    public int MovieCount { get; set; }
 }

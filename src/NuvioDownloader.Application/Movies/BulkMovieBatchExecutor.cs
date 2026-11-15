@@ -3,7 +3,7 @@ using NuvioDownloader.Core.Movies;
 
 namespace NuvioDownloader.Application.Movies;
 
-public sealed record BulkMovieTarget(string ContentId, SavedMovie Movie, bool HasManagedFile);
+public sealed record BulkMovieTarget(string ContentId, SavedMovie Movie, bool HasManagedFile, bool AlreadyLocal = false);
 
 public sealed record BulkMovieBatchFailure(string ContentId, string Title, Exception Error);
 
@@ -35,7 +35,7 @@ public static class BulkMovieBatchExecutor
             var target = resolveCurrentTarget(contentId);
             var eligible = target is not null && (deleting
                 ? BulkMovieEligibility.CanDelete(target.HasManagedFile, getCurrentStatus(contentId))
-                : BulkMovieEligibility.CanDownload(target.HasManagedFile, getCurrentStatus(contentId)));
+                : BulkMovieEligibility.CanDownload(target.HasManagedFile, getCurrentStatus(contentId), target.AlreadyLocal));
             if (!eligible)
             {
                 skipped++;

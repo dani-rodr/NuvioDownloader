@@ -50,6 +50,7 @@
             <ul class="list-unstyled mb-0">
                 <li>Nuvio email: @Configured("NUVIO_EMAIL") · password: @Configured("NUVIO_PASSWORD") · API key: @Configured("NUVIO_API_KEY")</li>
                 <li>AIOStreams: @Configured("AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD")</li>
+                <li>Jellyfin server: @Configured("JELLYFIN_BASE_URL") · API key: @Configured("JELLYFIN_API_KEY")</li>
             </ul>
             @if (_status.CredentialEditorAvailable && IsSecureAdminSession())
             {
@@ -73,6 +74,22 @@
                             <ClearField @bind-Value="_clearNuvioApiKey" Label="Clear Nuvio API key" />
                         </div>
                     </div>
+                    </fieldset>
+                    <fieldset class="settings-card">
+                        <legend>Jellyfin</legend>
+                        <div class="row g-3">
+                            <div class="col-md-6">
+                                <label class="form-label" for="jellyfin-url">Server URL</label>
+                                <input id="jellyfin-url" class="form-control" type="url" autocomplete="off" @bind="_jellyfinBaseUrl" placeholder="https://jellyfin.example" />
+                                <ClearField @bind-Value="_clearJellyfinBaseUrl" Label="Clear Jellyfin server URL" />
+                            </div>
+                            <div class="col-md-6">
+                                <label class="form-label" for="jellyfin-key">API key</label>
+                                <input id="jellyfin-key" class="form-control" type="password" autocomplete="new-password" @bind="_jellyfinApiKey" />
+                                <ClearField @bind-Value="_clearJellyfinApiKey" Label="Clear Jellyfin API key" />
+                            </div>
+                        </div>
+                        <p class="small muted mt-2 mb-0">The URL must point to the Jellyfin server root. The API key is write-only and sent only through the restricted configuration helper.</p>
                     </fieldset>
                     <fieldset class="settings-card">
                         <legend>AIOStreams</legend>
@@ -178,12 +195,16 @@
     private string? _aioManifestUrl;
     private string? _aioUserUuid;
     private string? _aioUserPassword;
+    private string? _jellyfinBaseUrl;
+    private string? _jellyfinApiKey;
     private bool _clearNuvioEmail;
     private bool _clearNuvioPassword;
     private bool _clearNuvioApiKey;
     private bool _clearAioManifestUrl;
     private bool _clearAioUserUuid;
     private bool _clearAioUserPassword;
+    private bool _clearJellyfinBaseUrl;
+    private bool _clearJellyfinApiKey;
 
     protected override async Task OnInitializedAsync()
     {
@@ -317,6 +338,8 @@
         AddChange(changes, "AIOSTREAMS_MANIFEST_URL", _aioManifestUrl);
         AddChange(changes, "AIOSTREAMS_USER_UUID", _aioUserUuid);
         AddChange(changes, "AIOSTREAMS_USER_PASSWORD", _aioUserPassword);
+        AddChange(changes, "JELLYFIN_BASE_URL", _jellyfinBaseUrl);
+        AddChange(changes, "JELLYFIN_API_KEY", _jellyfinApiKey);
 
         var clear = new List<string>();
         AddClear(clear, _clearNuvioEmail, "NUVIO_EMAIL");
@@ -325,6 +348,8 @@
         AddClear(clear, _clearAioManifestUrl, "AIOSTREAMS_MANIFEST_URL");
         AddClear(clear, _clearAioUserUuid, "AIOSTREAMS_USER_UUID");
         AddClear(clear, _clearAioUserPassword, "AIOSTREAMS_USER_PASSWORD");
+        AddClear(clear, _clearJellyfinBaseUrl, "JELLYFIN_BASE_URL");
+        AddClear(clear, _clearJellyfinApiKey, "JELLYFIN_API_KEY");
 
         if (clear.Any(changes.ContainsKey))
         {
@@ -385,7 +410,9 @@
     {
         _nuvioEmail = _nuvioPassword = _nuvioApiKey = null;
         _aioManifestUrl = _aioUserUuid = _aioUserPassword = null;
+        _jellyfinBaseUrl = _jellyfinApiKey = null;
         _clearNuvioEmail = _clearNuvioPassword = _clearNuvioApiKey = false;
         _clearAioManifestUrl = _clearAioUserUuid = _clearAioUserPassword = false;
+        _clearJellyfinBaseUrl = _clearJellyfinApiKey = false;
     }
 }
