@@ -5,7 +5,7 @@ namespace NuvioDownloader.Tests;
 public sealed class RegistryProbeTests
 {
     [Fact]
-    public async Task CheckOnly_PullsFixedImageAndWritesValidatedDigestWithoutApplyingIt()
+    public async Task UpdateNowProbe_PullsFixedImageAndWritesValidatedDigestWithoutApplyingIt()
     {
         var root = Path.Combine(Path.GetTempPath(), "nuvio-probe-" + Guid.NewGuid().ToString("N"));
         var control = Path.Combine(root, "control");
@@ -43,7 +43,7 @@ public sealed class RegistryProbeTests
         try
         {
             var probe = new RegistryProbe(root, runner, new FixedClock(new DateTimeOffset(2026, 11, 15, 12, 0, 0, TimeSpan.Zero)), enforceLinuxLayout: false);
-            var result = await probe.CheckOnlyAsync(new UpdaterRequest(1, Guid.NewGuid().ToString("N"), "CheckOnly", DateTimeOffset.UtcNow, null), CancellationToken.None);
+            var result = await probe.CheckOnlyAsync(new UpdaterRequest(1, Guid.NewGuid().ToString("N"), "UpdateNow", DateTimeOffset.UtcNow, null), CancellationToken.None);
 
             Assert.Equal("UpdateAvailable", result.Status);
             Assert.Equal(12, runner.Calls.Count);

@@ -131,6 +131,36 @@ public sealed class FileUpdateControlClientTests
         }
     }
 
+    [Fact]
+    public async Task RequestUpdateNowAsync_QueuesVerifiedLatestCheckWithoutDigest()
+    {
+        var root = CreateRoot();
+        try
+        {
+            var inbox = Path.Combine(root, "inbox");
+            Directory.CreateDirectory(inbox);
+            await File.WriteAllTextAsync(Path.Combine(root, "status.json"), JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                helperAvailable = true,
+                status = "UpToDate",
+                updatedAt = DateTimeOffset.UtcNow
+            }));
+
+            var client = CreateClient(root, inbox);
+            var requestId = await client.RequestUpdateNowAsync();
+            var content = await File.ReadAllTextAsync(Path.Combine(inbox, "update-operation.json"));
+
+            Assert.Contains("\"action\":\"UpdateNow\"", content);
+            Assert.Contains("\"targetDigest\":null", content);
+            Assert.Contains(requestId, content, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static FileUpdateControlClient CreateClient(string root, string? inbox = null) =>
         new(Options.Create(new MaintenanceControlOptions
         {

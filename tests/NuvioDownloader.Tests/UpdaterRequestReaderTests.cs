@@ -42,6 +42,9 @@ public sealed class UpdaterRequestReaderTests
             var parsed = await UpdaterRequestReader.ReadAsync(path, CancellationToken.None);
             Assert.Equal(id, parsed!.RequestId);
 
+            await WriteAsync(path, new UpdaterRequest(1, id, "UpdateNow", DateTimeOffset.UtcNow, null));
+            Assert.Equal("UpdateNow", (await UpdaterRequestReader.ReadAsync(path, CancellationToken.None))!.Action);
+
             await WriteAsync(path, new UpdaterRequest(2, id, "CheckOnly", DateTimeOffset.UtcNow, null));
             await Assert.ThrowsAsync<UpdaterProtocolException>(() => UpdaterRequestReader.ReadAsync(path, CancellationToken.None));
 
@@ -98,6 +101,9 @@ public sealed class UpdaterRequestReaderTests
             await Assert.ThrowsAsync<UpdaterProtocolException>(() => UpdaterRequestReader.ReadAsync(path, CancellationToken.None));
 
             await WriteAsync(path, new UpdaterRequest(1, id, "Apply", DateTimeOffset.UtcNow, "latest"));
+            await Assert.ThrowsAsync<UpdaterProtocolException>(() => UpdaterRequestReader.ReadAsync(path, CancellationToken.None));
+
+            await WriteAsync(path, new UpdaterRequest(1, id, "UpdateNow", DateTimeOffset.UtcNow, "sha256:" + new string('a', 64)));
             await Assert.ThrowsAsync<UpdaterProtocolException>(() => UpdaterRequestReader.ReadAsync(path, CancellationToken.None));
         }
         finally

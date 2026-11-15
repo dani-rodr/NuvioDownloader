@@ -36,6 +36,7 @@ public interface IUpdateControlClient
     Task<UpdateStatusSnapshot> ReadStatusAsync(CancellationToken cancellationToken = default);
     Task<string> RequestCheckAsync(CancellationToken cancellationToken = default);
     Task<string> RequestApplyAsync(string digest, CancellationToken cancellationToken = default);
+    Task<string> RequestUpdateNowAsync(CancellationToken cancellationToken = default);
 }
 
 public interface IIntegrationCredentialClient

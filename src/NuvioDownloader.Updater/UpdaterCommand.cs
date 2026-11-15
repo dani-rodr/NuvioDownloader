@@ -103,11 +103,18 @@ internal static class UpdaterCommand
 
             try
             {
-                if (request.Action == "CheckOnly")
+                if (request.Action is "CheckOnly" or "UpdateNow")
                 {
                     var probe = new RegistryProbe(RootPath, new ProcessRunner(), TimeProvider.System);
-                    var result = await probe.CheckOnlyAsync(request, cancellationToken, acquireProcessLock: false);
-                    if (scheduled && settings is { IsValid: true, AutomaticUpdatesEnabled: true }
+                    var checkRequest = request with { Action = "CheckOnly" };
+                    var result = await probe.CheckOnlyAsync(checkRequest, cancellationToken, acquireProcessLock: false);
+                    if (request.Action == "UpdateNow" && result.Status == "UpdateAvailable" && result.AvailableDigest is { } manualDigest)
+                    {
+                        var applyRequest = new UpdaterRequest(ProtocolVersion, Guid.NewGuid().ToString("N"),
+                            "Apply", TimeProvider.System.GetUtcNow(), manualDigest);
+                        result = await applier.ApplyAsync(applyRequest, cancellationToken, acquireProcessLock: false);
+                    }
+                    else if (scheduled && settings is { IsValid: true, AutomaticUpdatesEnabled: true }
                         && result.Status == "UpdateAvailable" && result.AvailableDigest is { } targetDigest)
                     {
                         var applyRequest = new UpdaterRequest(ProtocolVersion, Guid.NewGuid().ToString("N"),
@@ -215,13 +222,13 @@ internal static class UpdaterRequestReader
             || request.SchemaVersion != ProtocolVersion
             || !Guid.TryParseExact(request.RequestId, "N", out var requestGuid)
             || !string.Equals(requestGuid.ToString("N"), request.RequestId, StringComparison.Ordinal)
-            || request.Action is not ("CheckOnly" or "Apply")
+            || request.Action is not ("CheckOnly" or "UpdateNow" or "Apply")
             || request.CreatedAtUtc.Offset != TimeSpan.Zero
             || request.CreatedAtUtc > DateTimeOffset.UtcNow.AddMinutes(2)
             || request.CreatedAtUtc < DateTimeOffset.UtcNow.AddMinutes(-10)
             || request.TargetDigest is not null && !IsDigest(request.TargetDigest))
             throw new UpdaterProtocolException();
-        if (request.Action == "CheckOnly" && request.TargetDigest is not null
+        if ((request.Action is "CheckOnly" or "UpdateNow") && request.TargetDigest is not null
             || request.Action == "Apply" && request.TargetDigest is null)
             throw new UpdaterProtocolException();
         return request;

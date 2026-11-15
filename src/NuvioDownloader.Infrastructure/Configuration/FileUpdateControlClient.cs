@@ -113,6 +113,14 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         return await RequestOperationAsync("Apply", digest, cancellationToken);
     }
 
+    public async Task<string> RequestUpdateNowAsync(CancellationToken cancellationToken = default)
+    {
+        var status = await ReadStatusAsync(cancellationToken);
+        if (!status.HelperAvailable)
+            throw new InvalidOperationException("The update helper is not ready.");
+        return await RequestOperationAsync("UpdateNow", null, cancellationToken);
+    }
+
     private async Task<string> RequestOperationAsync(string action, string? digest, CancellationToken cancellationToken)
     {
         var status = await ReadStatusAsync(cancellationToken);

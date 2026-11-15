@@ -8,6 +8,7 @@
 @inject NuvioDownloader.Core.Abstractions.ILibraryCheckPreferencesStore LibraryCheckPreferences
 @inject NuvioDownloader.Core.Jellyfin.IJellyfinLibrary Jellyfin
 @inject NavigationManager Navigation
+@inject Microsoft.JSInterop.IJSRuntime JavaScript
 
 <PageTitle>Settings</PageTitle>
 
@@ -176,6 +177,7 @@
             <div class="d-flex gap-2 flex-wrap">
                 <button class="btn btn-primary" @onclick="SaveUpdateSettingsAsync" disabled="@(!_status.HelperAvailable || _saving || _settingsCorrupt)">Save update preferences</button>
                 <button class="btn btn-outline-primary" @onclick="CheckForUpdatesAsync" disabled="@(!_status.HelperAvailable || _checking)">@(_checking ? "Requesting…" : "Check for updates")</button>
+                <button class="btn btn-warning" @onclick="RequestUpdateNowAsync" disabled="@(!_status.HelperAvailable || _checking || !IsSecureAdminSession())">Update now</button>
                 @if (_status.Status == "UpdateAvailable" && _status.AvailableDigest is not null)
                 {
                     <button class="btn btn-warning" @onclick="ApplyAvailableUpdateAsync" disabled="@(!_status.HelperAvailable || _checking || !_status.AvailableDigest.StartsWith("sha256:", StringComparison.Ordinal))">Apply verified update</button>
@@ -375,6 +377,39 @@
         {
             await UpdateControl.RequestApplyAsync(digest);
             _statusMessage = "Apply request accepted. The helper will drain active work before replacing the app.";
+        }
+        catch (InvalidOperationException exception)
+        {
+            _statusMessage = exception.Message;
+        }
+        finally
+        {
+            _checking = false;
+        }
+    }
+
+    private async Task RequestUpdateNowAsync()
+    {
+        if (!IsSecureAdminSession() || !_status.HelperAvailable || _checking) return;
+        bool confirmed;
+        try
+        {
+            confirmed = await JavaScript.InvokeAsync<bool>("confirm",
+                "Check for the latest image and apply it now? The updater will wait for active work to finish; downloads will not be cancelled.");
+        }
+        catch (Microsoft.JSInterop.JSException)
+        {
+            _statusMessage = "The confirmation dialog is unavailable. No update was requested.";
+            return;
+        }
+        if (!confirmed) return;
+
+        _checking = true;
+        _statusMessage = null;
+        try
+        {
+            await UpdateControl.RequestUpdateNowAsync();
+            _statusMessage = "Update requested. The updater will verify the latest image, wait for active work to finish, then apply it if available.";
         }
         catch (InvalidOperationException exception)
         {

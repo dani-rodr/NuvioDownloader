@@ -104,7 +104,7 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
 
     public async Task<UpdaterResult> CheckOnlyAsync(UpdaterRequest request, CancellationToken cancellationToken, bool acquireProcessLock = true)
     {
-        if (request.Action != "CheckOnly") throw new UpdaterOperationException("UnsupportedAction");
+        if (request.Action is not ("CheckOnly" or "UpdateNow")) throw new UpdaterOperationException("UnsupportedAction");
         EnsureSecureLayout();
         using var updateLock = acquireProcessLock ? UpdateProcessLock.Acquire(root, enforceLinuxLayout) : null;
         var token = await ReadRegistryTokenAsync(cancellationToken);
