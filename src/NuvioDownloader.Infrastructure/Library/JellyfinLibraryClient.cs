@@ -252,25 +252,6 @@ public sealed class JellyfinLibraryClient(
 
         try
         {
-            using (var details = await SendAsync(configuration.Configuration, HttpMethod.Get,
-                $"/Items/{Uri.EscapeDataString(itemId)}?Fields=LocationType,IsVirtualItem,ProviderIds", null, cancellationToken, readBody: true))
-            {
-                using var document = JsonDocument.Parse(await ReadBoundedBodyAsync(details.Content, cancellationToken));
-                var root = document.RootElement;
-                if (!TryString(root, "Id", out var resolvedId) || !resolvedId.Equals(itemId, StringComparison.OrdinalIgnoreCase)
-                    || !TryString(root, "Type", out var type) || !type.Equals("Movie", StringComparison.OrdinalIgnoreCase)
-                    || !TryString(root, "LocationType", out var location) || !location.Equals("FileSystem", StringComparison.OrdinalIgnoreCase)
-                    || root.TryGetProperty("IsVirtualItem", out var virtualItem) && virtualItem.ValueKind == JsonValueKind.True)
-                    return new(false, false, "target-not-supported");
-                var resolvedContentId = root.TryGetProperty("ProviderIds", out var providerIds)
-                    && providerIds.ValueKind == JsonValueKind.Object
-                    && providerIds.TryGetProperty("Imdb", out var imdb) && imdb.ValueKind == JsonValueKind.String
-                    ? imdb.GetString() : null;
-                resolvedContentId = resolvedContentId is { Length: > 2 and <= 32 } && resolvedContentId.StartsWith("tt", StringComparison.OrdinalIgnoreCase)
-                    && resolvedContentId[2..].All(char.IsAsciiDigit) ? resolvedContentId : "jellyfin:" + itemId.ToLowerInvariant();
-                if (!resolvedContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)) return new(false, false, "target-changed");
-            }
-
             var current = await configurationStore.GetActiveAsync(cancellationToken);
             if (current.Configuration is null || current.Generation != generation) return new(false, false, "configuration-changed");
             deleteAttempted = true;

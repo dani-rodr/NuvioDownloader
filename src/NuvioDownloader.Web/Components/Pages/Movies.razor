@@ -13,6 +13,13 @@
             <p class="muted">Download a saved movie to this machine. Downloads are never started automatically.</p>
         </div>
         <div class="sync-actions">
+        @if (_syncingJellyfin)
+        {
+            <span class="jellyfin-sync-status" role="status" aria-live="polite">
+                <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                <span>@_jellyfinSyncMessage</span>
+            </span>
+        }
         <button class="btn btn-primary refresh-button" @onclick="CheckNowAsync" disabled="@_checking">
             @if (_checking)
             {
@@ -25,7 +32,7 @@
             }
         </button>
         <button class="btn btn-outline-primary refresh-button" @onclick="SyncJellyfinAsync" disabled="@_syncingJellyfin">
-            @if (_syncingJellyfin) { <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span><span>Scanning…</span> }
+            @if (_syncingJellyfin) { <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span><span>Working…</span> }
             else { <span>Sync Jellyfin</span> }
         </button>
         </div>
@@ -318,6 +325,7 @@
     private bool _loading;
     private bool _checking;
     private bool _syncingJellyfin;
+    private string _jellyfinSyncMessage = "Scanning Jellyfin library…";
     private int _movieView;
     private bool _sizeBatchRunning;
     private CancellationTokenSource? _sizeBatchCancellation;
@@ -568,6 +576,7 @@
     {
         if (_syncingJellyfin) return;
         _syncingJellyfin = true;
+        _jellyfinSyncMessage = "Scanning Jellyfin library…";
         _error = null;
         try
         {
@@ -842,6 +851,8 @@
                     throw new InvalidOperationException("Cancel or wait for this movie's download before deleting it through Jellyfin.");
                 // Recheck host-created storage identity markers immediately before the destructive Jellyfin request.
                 await Storage.GetSnapshotAsync(_lifetime.Token);
+                _syncingJellyfin = true;
+                _jellyfinSyncMessage = "Deleting through Jellyfin, then refreshing library…";
                 var result = await Jellyfin.DeleteMovieAsync(movie.ContentId, target.JellyfinItemId, _lifetime.Token);
                 if (result.SafeError == "delete-outcome-unknown")
                 {
@@ -865,7 +876,11 @@
         {
             _singleDeleteError = SafeMessage(exception);
         }
-        finally { _singleDeleteBusy = false; }
+        finally
+        {
+            _syncingJellyfin = false;
+            _singleDeleteBusy = false;
+        }
     }
 
     private static string JellyfinDeleteError(string? reason) => reason switch

@@ -31,6 +31,7 @@ h1, h2, h3, p { color: inherit; }
 .eyebrow { color: var(--muted); font-size: .7rem; font-weight: 700; letter-spacing: .14em; margin: 0 0 .4rem; }
 .refresh-button { flex: 0 0 auto; }
 .sync-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
+.jellyfin-sync-status { align-items: center; color: var(--muted); display: inline-flex; font-size: .875rem; gap: .5rem; }
 .storage-card, .settings-card, .log-list, .empty-state, .batch-toolbar { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
 .storage-card { margin-bottom: 2rem; padding: 1.25rem 1.5rem; }
 .storage-heading { align-items: flex-start; }

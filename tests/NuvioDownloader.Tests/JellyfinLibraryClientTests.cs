@@ -109,7 +109,7 @@ public sealed class JellyfinLibraryClientTests
             var contexts = new ContextFactory(dbOptions, generations);
             await new LibraryDatabaseInitializer(contexts, Options.Create(new LibraryCheckOptions()),
                 NullLogger<LibraryDatabaseInitializer>.Instance).StartAsync(CancellationToken.None);
-            var handler = new JellyfinHandler { Page = MoviePage("Outside movie", "/outside/movie.mkv"), DetailsPath = "/outside/movie.mkv" };
+            var handler = new JellyfinHandler { Page = MoviePage("Outside movie", "/outside/movie.mkv") };
             var client = new JellyfinLibraryClient(new TestHttpClientFactory(handler), contexts,
                 Options.Create(new JellyfinOptions { BaseUrl = "http://jellyfin.local", ApiKey = "test-only", MediaRoot = Path.Combine(root, "media"), JellyfinMediaRoot = Path.Combine(root, "media") }),
                 new TestJellyfinConfigurationStore(new("http://jellyfin.local", "test-only"), generations.Current.JellyfinGeneration),
@@ -119,6 +119,7 @@ public sealed class JellyfinLibraryClientTests
             var result = await client.DeleteMovieAsync("tt1234567", "41f7a69d-8ac3-4f3d-85f8-85082dc00a01");
             Assert.True(result.Succeeded);
             Assert.Equal(1, handler.DeleteCount);
+            Assert.DoesNotContain(handler.Requests, request => request.Method == HttpMethod.Get && request.Path == "/Items/41f7a69d-8ac3-4f3d-85f8-85082dc00a01");
         }
         finally
         {
@@ -147,7 +148,7 @@ public sealed class JellyfinLibraryClientTests
             var contexts = new ContextFactory(dbOptions, generations);
             await new LibraryDatabaseInitializer(contexts, Options.Create(new LibraryCheckOptions()),
                 NullLogger<LibraryDatabaseInitializer>.Instance).StartAsync(CancellationToken.None);
-            var handler = new JellyfinHandler { Page = MoviePage("Managed movie", moviePath), DetailsPath = moviePath };
+            var handler = new JellyfinHandler { Page = MoviePage("Managed movie", moviePath) };
             var storage = new TestManagedStorage
             {
                 ManagedMovies = [new ManagedMovieFile("tt1234567", "Managed movie", "movie.mkv", moviePath, 3,
@@ -194,7 +195,7 @@ public sealed class JellyfinLibraryClientTests
             var contexts = new ContextFactory(dbOptions, generations);
             await new LibraryDatabaseInitializer(contexts, Options.Create(new LibraryCheckOptions()),
                 NullLogger<LibraryDatabaseInitializer>.Instance).StartAsync(CancellationToken.None);
-            var handler = new JellyfinHandler { Page = MoviePage("Mount mapped movie", jellyfinMoviePath), DetailsPath = jellyfinMoviePath };
+            var handler = new JellyfinHandler { Page = MoviePage("Mount mapped movie", jellyfinMoviePath) };
             var client = new JellyfinLibraryClient(new TestHttpClientFactory(handler), contexts,
                 Options.Create(new JellyfinOptions { BaseUrl = "http://jellyfin.local", ApiKey = "test-only", MediaRoot = mediaRoot, JellyfinMediaRoot = jellyfinRoot }),
                 new TestJellyfinConfigurationStore(new("http://jellyfin.local", "test-only"), generations.Current.JellyfinGeneration),
@@ -204,6 +205,7 @@ public sealed class JellyfinLibraryClientTests
             var result = await client.DeleteMovieAsync("tt1234567", "41f7a69d-8ac3-4f3d-85f8-85082dc00a01");
             Assert.True(result.Succeeded);
             Assert.Equal(1, handler.DeleteCount);
+            Assert.DoesNotContain(handler.Requests, request => request.Method == HttpMethod.Get && request.Path == "/Items/41f7a69d-8ac3-4f3d-85f8-85082dc00a01");
             Assert.True(File.Exists(appMoviePath)); // The application validates but never unlinks Jellyfin-managed files itself.
         }
         finally
@@ -235,7 +237,7 @@ public sealed class JellyfinLibraryClientTests
                 NullLogger<LibraryDatabaseInitializer>.Instance).StartAsync(CancellationToken.None);
             var handler = new JellyfinHandler
             {
-                Page = MoviePage("Uncertain movie", moviePath), DetailsPath = moviePath,
+                Page = MoviePage("Uncertain movie", moviePath),
                 DeleteStatus = HttpStatusCode.InternalServerError, InvalidatePageOnDelete = true
             };
             var client = new JellyfinLibraryClient(new TestHttpClientFactory(handler), contexts,
@@ -302,8 +304,8 @@ public sealed class JellyfinLibraryClientTests
         public int TargetedNotificationCount { get; private set; }
         public int FullScanCount { get; private set; }
         public int DeleteCount { get; private set; }
+        public List<(HttpMethod Method, string? Path)> Requests { get; } = [];
         public int MoviePageRequestCount { get; private set; }
-        public string DetailsPath { get; set; } = "/media/movies/movie.mkv";
         public HttpStatusCode DeleteStatus { get; set; } = HttpStatusCode.NoContent;
         public bool InvalidatePageOnDelete { get; set; }
         public string? AuthorizationHeader { get; private set; }
@@ -313,6 +315,7 @@ public sealed class JellyfinLibraryClientTests
             AuthorizationHeader = request.Headers.Authorization?.ToString();
             UsedLegacyTokenHeader |= request.Headers.Contains("X-Emby-Token");
             var path = request.RequestUri?.AbsolutePath;
+            Requests.Add((request.Method, path));
             if (path == "/Library/Media/Updated") TargetedNotificationCount++;
             if (path == "/Library/Refresh") FullScanCount++;
             if (request.Method == HttpMethod.Delete)
@@ -322,11 +325,6 @@ public sealed class JellyfinLibraryClientTests
                 return Task.FromResult(new HttpResponseMessage(DeleteStatus));
             }
             if (path == "/Items" && request.RequestUri?.Query.Contains("includeItemTypes=Movie", StringComparison.Ordinal) == true) MoviePageRequestCount++;
-            if (path == "/Items/41f7a69d-8ac3-4f3d-85f8-85082dc00a01")
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent($"{{\"Id\":\"41f7a69d-8ac3-4f3d-85f8-85082dc00a01\",\"Type\":\"Movie\",\"LocationType\":\"FileSystem\",\"Path\":{System.Text.Json.JsonSerializer.Serialize(DetailsPath)},\"ProviderIds\":{{\"Imdb\":\"tt1234567\"}}}}", Encoding.UTF8, "application/json")
-                });
             if (path == "/Items/41f7a69d-8ac3-4f3d-85f8-85082dc00a01/Images/Primary")
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
