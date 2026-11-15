@@ -77,6 +77,11 @@ public static class ManagementApi
             var estimate = await estimates.GetFreshAsync(contentId, estimates.CaptureContext(), ct);
             return Results.Ok(new { item.Movie, item.IsSaved, managedFile = SafeManagedFile(item.ManagedFile), sourceEstimate = estimate });
         });
+        api.MapGet("/movies/{contentId}/source-estimate", async (string contentId, ISourceSizeEstimateStore estimates, CancellationToken ct) =>
+        {
+            var estimate = await estimates.GetFreshAsync(contentId, estimates.CaptureContext(), ct);
+            return estimate is null ? Results.NotFound() : Results.Ok(estimate);
+        });
         api.MapGet("/library/status", async (MovieLibraryService movies, CancellationToken ct) => Results.Ok(await movies.GetStatusAsync(ct)));
         api.MapPost("/library/checks", async (MovieLibraryService movies, CancellationToken ct) => Results.Accepted(value: await movies.CheckNowAsync(ct)));
         api.MapGet("/library/changes", async (int? offset, int? limit, MovieLibraryService movies, CancellationToken ct) =>
@@ -108,22 +113,29 @@ public static class ManagementApi
         api.MapDelete("/movies/{contentId}/managed-file", async (string contentId, IManagedMovieStorage storage, CancellationToken ct) =>
         { await storage.DeleteManagedMovieAsync(contentId, ct); return Results.NoContent(); });
         api.MapPost("/movie-batches", async (MovieBatch input, ILibrarySnapshotStore snapshots, IManagedMovieStorage storage,
-            IDownloadCoordinator downloads, CancellationToken ct) =>
+            IDownloadCoordinator downloads, IMovieSourcePreviewService previews, CancellationToken ct) =>
         {
             if (input.ContentIds is null || input.ContentIds.Count is < 1 or > 50 || input.ContentIds.Any(string.IsNullOrWhiteSpace)
                 || input.ContentIds.Distinct(StringComparer.OrdinalIgnoreCase).Count() != input.ContentIds.Count
-                || input.Action is not ("download" or "delete-managed")) return Results.BadRequest();
+                || input.Action is not ("download" or "delete-managed" or "check-sources")) return Results.BadRequest();
             var current = await snapshots.GetSnapshotAsync(ct);
             var items = new List<object>();
             foreach (var id in input.ContentIds)
             {
                 try
                 {
-                    if (input.Action == "download")
+                    if (input.Action is "download" or "check-sources")
                     {
                         var movie = current.Movies.SingleOrDefault(item => item.ContentId.Equals(id, StringComparison.OrdinalIgnoreCase));
                         if (movie is null) { items.Add(new { contentId = id, status = "Skipped", reason = "NotSaved" }); continue; }
-                        await snapshots.AdmitSavedMovieAsync(id, token => downloads.QueueAsync(movie, token), ct);
+                        if (input.Action == "download")
+                            await snapshots.AdmitSavedMovieAsync(id, token => downloads.QueueAsync(movie, token), ct);
+                        else
+                        {
+                            var preview = await previews.RefreshAsync(movie, ct);
+                            items.Add(new { contentId = id, status = preview.Status.ToString(), reason = (string?)null, preview.EstimatedSizeBytes, preview.CheckedAt });
+                            continue;
+                        }
                     }
                     else await storage.DeleteManagedMovieAsync(id, ct);
                     items.Add(new { contentId = id, status = "Accepted", reason = (string?)null });

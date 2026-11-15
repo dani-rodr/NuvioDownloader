@@ -83,7 +83,7 @@ The currently implemented route groups are:
 | Group | Routes |
 |---|---|
 | System | `GET /system/status` |
-| Movies | `GET /movies`, `GET /movies/{contentId}`, `POST /movies/{contentId}/source-checks`, `POST /movies/{contentId}/downloads`, `POST /movies/{contentId}/download-cancellation`, `DELETE /movies/{contentId}/managed-file`, `POST /movie-batches` |
+| Movies | `GET /movies`, `GET /movies/{contentId}`, `GET /movies/{contentId}/source-estimate`, `POST /movies/{contentId}/source-checks`, `POST /movies/{contentId}/downloads`, `POST /movies/{contentId}/download-cancellation`, `DELETE /movies/{contentId}/managed-file`, `POST /movie-batches` (`download`, `check-sources`, or `delete-managed`) |
 | Library | `GET /library/status`, `POST /library/checks`, `GET /library/changes` |
 | Storage and jobs | `GET /storage`, `GET /downloads` |
 | Settings | `GET /settings`, `GET/PUT /settings/library/check-interval-minutes`, `GET/PUT /settings/updates`, individual automatic-update/check-frequency routes, and `GET/PUT /settings/integrations` plus individual integration-field routes |
