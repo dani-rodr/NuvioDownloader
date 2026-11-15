@@ -13,18 +13,21 @@ namespace NuvioDownloader.Tests;
 public sealed class SqliteLibrarySnapshotStoreTests
 {
     [Fact]
-    public async Task RunCheckAsync_PreservesNuvioMetahubPosterUrlsButRejectsUntrustedHosts()
+    public async Task RunCheckAsync_PreservesMetahubPostersBuildsMissingPosterFallbackAndRejectsUntrustedHosts()
     {
         await using var database = await TestDatabase.CreateAsync();
         var metahub = Movie("tt-poster", "Metahub", "https://images.metahub.space/poster/small/tt1234567/img");
         var untrusted = Movie("tt-untrusted", "Untrusted", "https://evil.example/poster/small/tt1234567/img");
-        var store = database.CreateStore(new FakeNuvio(Movies(metahub, untrusted)));
+        var missing = Movie("tt7339826", "Maquia: When the Promised Flower Blooms");
+        var store = database.CreateStore(new FakeNuvio(Movies(metahub, untrusted, missing)));
 
         await store.RunCheckAsync("startup");
 
         var movies = await store.GetSnapshotAsync();
         Assert.Equal(metahub.PosterUrl, Assert.Single(movies.Movies, movie => movie.ContentId == metahub.ContentId).PosterUrl);
         Assert.Null(Assert.Single(movies.Movies, movie => movie.ContentId == untrusted.ContentId).PosterUrl);
+        Assert.Equal("https://images.metahub.space/poster/small/tt7339826/img",
+            Assert.Single(movies.Movies, movie => movie.ContentId == missing.ContentId).PosterUrl);
     }
 
     [Fact]

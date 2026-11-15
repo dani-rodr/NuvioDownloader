@@ -170,7 +170,7 @@ public sealed class SqliteLibrarySnapshotStore(
                     row.Title = Limit(movie.Title, 2048);
                     row.ReleaseInfo = Limit(movie.ReleaseInfo, 256);
                     row.AddedAt = movie.AddedAt;
-                    row.PosterUrl = SafePoster(movie.PosterUrl);
+                    row.PosterUrl = SafePoster(movie.PosterUrl, movie.ContentId);
                     row.Description = LimitNullable(movie.Description, 8192);
                     row.LastSeenAt = now;
                     row.RemovedAt = null;
@@ -186,7 +186,7 @@ public sealed class SqliteLibrarySnapshotStore(
                         Title = Limit(movie.Title, 2048),
                         ReleaseInfo = Limit(movie.ReleaseInfo, 256),
                         AddedAt = movie.AddedAt,
-                        PosterUrl = SafePoster(movie.PosterUrl),
+                        PosterUrl = SafePoster(movie.PosterUrl, movie.ContentId),
                         Description = LimitNullable(movie.Description, 8192),
                         FirstSeenAt = now,
                         LastSeenAt = now,
@@ -285,7 +285,8 @@ public sealed class SqliteLibrarySnapshotStore(
     }
 
     private static SavedMovie ToMovie(LibraryMovieRow row) => new(
-        row.Id, row.ContentId, row.Title, row.ReleaseInfo, row.AddedAt, row.PosterUrl, row.Description);
+        row.Id, row.ContentId, row.Title, row.ReleaseInfo, row.AddedAt,
+        SafePoster(row.PosterUrl, row.ContentId), row.Description);
 
     private static string Limit(string? value, int maximum) =>
         (value ?? string.Empty).Length <= maximum ? value ?? string.Empty : value![..maximum];
@@ -293,30 +294,35 @@ public sealed class SqliteLibrarySnapshotStore(
     private static string? LimitNullable(string? value, int maximum) =>
         value is null || value.Length <= maximum ? value : value[..maximum];
 
-    private static string? SafePoster(string? value)
+    private static string? SafePoster(string? value, string contentId)
     {
-        if (value is not { Length: <= 4096 }
-            || !Uri.TryCreate(value, UriKind.Absolute, out var uri)
-            || uri.Scheme != Uri.UriSchemeHttps
-            || !uri.IsDefaultPort
-            || !string.IsNullOrEmpty(uri.UserInfo)
-            || !string.IsNullOrEmpty(uri.Query)
-            || !string.IsNullOrEmpty(uri.Fragment)) return null;
+        if (value is { Length: <= 4096 }
+            && Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            && uri.Scheme == Uri.UriSchemeHttps
+            && uri.IsDefaultPort
+            && string.IsNullOrEmpty(uri.UserInfo)
+            && string.IsNullOrEmpty(uri.Query)
+            && string.IsNullOrEmpty(uri.Fragment))
+        {
+            if (uri.Host.Equals("image.tmdb.org", StringComparison.OrdinalIgnoreCase)
+                && uri.AbsolutePath.StartsWith("/t/p/", StringComparison.Ordinal)) return Limit(value, 4096);
 
-        if (uri.Host.Equals("image.tmdb.org", StringComparison.OrdinalIgnoreCase)
-            && uri.AbsolutePath.StartsWith("/t/p/", StringComparison.Ordinal)) return Limit(value, 4096);
+            // Accept only Metahub's fixed small-poster endpoint keyed by an IMDb ID.
+            var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (uri.Host.Equals("images.metahub.space", StringComparison.OrdinalIgnoreCase)
+                && segments.Length == 4
+                && segments[0].Equals("poster", StringComparison.Ordinal)
+                && segments[1].Equals("small", StringComparison.Ordinal)
+                && IsImdbId(segments[2])
+                && segments[3].Equals("img", StringComparison.Ordinal)) return Limit(value, 4096);
+        }
 
-        // Nuvio Watch Progress uses Metahub's IMDb poster endpoint for some saved movies.
-        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        return uri.Host.Equals("images.metahub.space", StringComparison.OrdinalIgnoreCase)
-            && segments.Length == 4
-            && segments[0].Equals("poster", StringComparison.Ordinal)
-            && segments[1].Equals("small", StringComparison.Ordinal)
-            && segments[2].Length > 2
-            && segments[2].StartsWith("tt", StringComparison.OrdinalIgnoreCase)
-            && segments[2][2..].All(char.IsAsciiDigit)
-            && segments[3].Equals("img", StringComparison.Ordinal)
-                ? Limit(value, 4096)
-                : null;
+        // Nuvio may omit poster URLs even when its content ID is an IMDb ID. Build the
+        // same fixed, allowlisted Metahub URL used by Nuvio's Watch Progress page.
+        return IsImdbId(contentId) ? $"https://images.metahub.space/poster/small/{contentId}/img" : null;
     }
+
+    private static bool IsImdbId(string value) => value.Length is > 2 and <= 32
+        && value.StartsWith("tt", StringComparison.OrdinalIgnoreCase)
+        && value[2..].All(char.IsAsciiDigit);
 }
