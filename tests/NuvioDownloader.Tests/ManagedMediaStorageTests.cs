@@ -198,7 +198,7 @@ public sealed class ManagedMediaStorageTests
     }
 
     [Fact]
-    public async Task PreviewDeletion_RefusesSymlinkInDedicatedMovieFolder()
+    public async Task PreviewDeletion_DoesNotIncludeNestedSymlinkInSharedPathPlan()
     {
         if (OperatingSystem.IsWindows()) return;
         var root = CreateTestRoot();
@@ -216,9 +216,10 @@ public sealed class ManagedMediaStorageTests
             Directory.CreateSymbolicLink(Path.Combine(folder, "linked"), outside);
             await fixture.Registry.WriteAsync([Record("tt9988776", video)]);
 
-            await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                fixture.Storage.PreviewManagedMovieDeletionAsync("tt9988776"));
+            var plan = await fixture.Storage.PreviewManagedMovieDeletionAsync("tt9988776");
 
+            Assert.False(plan.DeletesFolder);
+            Assert.Equal([Path.GetFileName(video)], plan.FileNames);
             Assert.True(File.Exists(video));
             Assert.True(File.Exists(outsideFile));
         }
