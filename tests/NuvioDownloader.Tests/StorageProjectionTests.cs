@@ -16,7 +16,8 @@ public sealed class StorageProjectionTests
     [InlineData(DownloadStatus.Paused, false)]
     [InlineData(DownloadStatus.Searching, false)]
     [InlineData(DownloadStatus.Downloading, false)]
-    [InlineData(DownloadStatus.Validating, false)]
+    [InlineData(DownloadStatus.Copying, false)]
+    [InlineData(DownloadStatus.Finishing, false)]
     public void DownloadEligibility_AllowsRetryableJobsAndRejectsActiveWork(DownloadStatus? status, bool expected) =>
         Assert.Equal(expected, BulkMovieEligibility.CanDownload(hasManagedFile: false, status));
 

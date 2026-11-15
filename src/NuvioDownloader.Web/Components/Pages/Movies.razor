@@ -254,7 +254,7 @@
                                     {
                                         <button class="btn btn-outline-danger btn-sm" aria-label="@(item.ManagedFile.IsPresent ? $"Delete managed file for {item.Movie.Title}" : $"Remove managed-file record for {item.Movie.Title}")" @onclick:stopPropagation="true" @onclick="() => DeleteAsync(item.Movie)">@(item.ManagedFile.IsPresent ? "Delete" : "Remove record")</button>
                                     }
-                                    else if (job?.Status is DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
+                                    else if (job?.Status is DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Copying or DownloadStatus.Finishing)
                                     {
                                         <button class="btn btn-outline-secondary btn-sm" aria-label="Cancel download for @item.Movie.Title" @onclick:stopPropagation="true" @onclick="() => CancelAsync(item.Movie.ContentId)">Cancel</button>
                                     }
@@ -307,12 +307,25 @@
                                 else { <span class="muted small">Waiting for size check…</span> }
                             </div>
                         }
-                        @if (job?.Status is DownloadStatus.Downloading or DownloadStatus.Validating)
+                        @if (job?.Status is DownloadStatus.Downloading or DownloadStatus.Copying or DownloadStatus.Finishing)
                         {
                             <div class="download-progress">
-                                <div class="download-progress-label"><span>@(job.Status == DownloadStatus.Validating ? "Validating · " : "Downloaded · ")@FormatBytes(job.BytesReceived) / @(job.TotalBytes is null or <= 0 ? "Unknown size" : FormatBytes(job.TotalBytes.Value))</span><span>@(job.TotalBytes is > 0 ? $"{ProgressPercent(job)}%" : "—")</span></div>
-                                <div class="progress" role="progressbar" aria-label="Download progress" aria-valuenow="@(job.TotalBytes is > 0 ? ProgressPercent(job) : null)" aria-valuemin="0" aria-valuemax="100">
-                                    <div class="progress-bar @(job.TotalBytes is > 0 ? null : "indeterminate")" style="width: @(job.TotalBytes is > 0 ? $"{ProgressPercent(job)}%" : "35%")"></div>
+                                <div class="download-progress-label"><span>
+                                    @if (job.Status == DownloadStatus.Downloading)
+                                    {
+                                        <text>Downloaded · @FormatBytes(job.BytesReceived) / @FormatBytes(job.TotalBytes ?? 0)</text>
+                                    }
+                                    else if (job.Status == DownloadStatus.Copying)
+                                    {
+                                        <text>Copying to library · @FormatBytes(job.BytesReceived) / @FormatBytes(job.TotalBytes ?? 0)</text>
+                                    }
+                                    else
+                                    {
+                                        <text>Finishing library copy…</text>
+                                    }
+                                </span><span>@(job.Status == DownloadStatus.Finishing ? "Almost done" : $"{ProgressPercent(job)}%")</span></div>
+                                <div class="progress" role="progressbar" aria-label="@(job.Status is DownloadStatus.Copying or DownloadStatus.Finishing ? "Copy to library progress" : "Download progress")" aria-valuenow="@(job.Status == DownloadStatus.Finishing ? null : ProgressPercent(job))" aria-valuemin="0" aria-valuemax="100">
+                                    <div class="progress-bar @(job.Status == DownloadStatus.Finishing ? "indeterminate" : null)" style="width: @(job.Status == DownloadStatus.Finishing ? "35%" : $"{ProgressPercent(job)}%")"></div>
                                 </div>
                             </div>
                         }
@@ -1090,7 +1103,8 @@
         DownloadStatus.Paused => "Paused for maintenance",
         DownloadStatus.Searching => "Finding source",
         DownloadStatus.Downloading => "Downloading",
-        DownloadStatus.Validating => "Validating file",
+        DownloadStatus.Copying => "Copying to library",
+        DownloadStatus.Finishing => "Finishing library copy",
         DownloadStatus.NoSources => "Source unavailable",
         DownloadStatus.Failed => "Download failed",
         DownloadStatus.Cancelled => CurrentSourceStatusText(contentId),
@@ -1109,7 +1123,7 @@
 
     private static string StatusClass(DownloadJobSnapshot? job) => job?.Status switch
     {
-        DownloadStatus.Downloading or DownloadStatus.Searching or DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Validating => "status-active",
+        DownloadStatus.Downloading or DownloadStatus.Searching or DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Copying or DownloadStatus.Finishing => "status-active",
         DownloadStatus.NoSources => "status-muted",
         DownloadStatus.Failed => "status-error",
         _ => "status-muted"
@@ -1120,7 +1134,7 @@
 
     private static long SaturatingAdd(long left, long right) => right > long.MaxValue - left ? long.MaxValue : left + right;
 
-    private static bool IsQueueStatus(DownloadStatus? status) => status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating or DownloadStatus.Paused;
+    private static bool IsQueueStatus(DownloadStatus? status) => status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Copying or DownloadStatus.Finishing or DownloadStatus.Paused;
 
     private static string FormatBytes(long value)
     {

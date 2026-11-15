@@ -9,7 +9,7 @@ RUN dotnet publish src/NuvioDownloader.Web/NuvioDownloader.Web.csproj \
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ffmpeg ca-certificates curl \
+    && apt-get install --yes --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

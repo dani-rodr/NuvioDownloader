@@ -106,16 +106,29 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
         string stagingPath,
         long sizeBytes,
         CancellationToken cancellationToken = default) =>
-        await PublishCoreAsync(movie, candidate, stagingPath, sizeBytes, automaticallyManaged: false, cancellationToken);
+        await PublishCoreAsync(movie, candidate, stagingPath, sizeBytes, automaticallyManaged: false, null, null, cancellationToken);
+
+    public async Task<ManagedMovieFile> PublishWithProgressAsync(
+        SavedMovie movie, DownloadCandidate candidate, string stagingPath, long sizeBytes,
+        Action<long> copyProgress, Action finishing, CancellationToken cancellationToken = default) =>
+        await PublishCoreAsync(movie, candidate, stagingPath, sizeBytes, automaticallyManaged: false,
+            copyProgress, finishing, cancellationToken);
 
     public async Task<ManagedMovieFile> PublishAutomaticallyAsync(
         SavedMovie movie, DownloadCandidate candidate, string stagingPath, long sizeBytes,
         CancellationToken cancellationToken = default) =>
-        await PublishCoreAsync(movie, candidate, stagingPath, sizeBytes, automaticallyManaged: true, cancellationToken);
+        await PublishCoreAsync(movie, candidate, stagingPath, sizeBytes, automaticallyManaged: true, null, null, cancellationToken);
+
+    public async Task<ManagedMovieFile> PublishAutomaticallyWithProgressAsync(
+        SavedMovie movie, DownloadCandidate candidate, string stagingPath, long sizeBytes,
+        Action<long> copyProgress, Action finishing, CancellationToken cancellationToken = default) =>
+        await PublishCoreAsync(movie, candidate, stagingPath, sizeBytes, automaticallyManaged: true,
+            copyProgress, finishing, cancellationToken);
 
     private async Task<ManagedMovieFile> PublishCoreAsync(
         SavedMovie movie, DownloadCandidate candidate, string stagingPath, long sizeBytes,
-        bool automaticallyManaged, CancellationToken cancellationToken)
+        bool automaticallyManaged, Action<long>? copyProgress, Action? finishing,
+        CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -158,7 +171,7 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
                 var stagingInfo = new FileInfo(fullStagingPath);
                 if (!stagingInfo.Exists || stagingInfo.Length != sizeBytes)
                 {
-                    throw new IOException("The completed staging file size did not match the validated download size.");
+                    throw new IOException("The completed staging file size did not match the received transfer size.");
                 }
 
                 if (new DriveInfo(MediaRoot).AvailableFreeSpace - sizeBytes < options.Value.MinimumFreeSpaceBytes)
@@ -169,13 +182,28 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
                 await using (var source = new FileStream(fullStagingPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, useAsync: true))
                 await using (var target = new FileStream(partialDestination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true))
                 {
-                    await source.CopyToAsync(target, cancellationToken);
+                    var buffer = new byte[1024 * 1024];
+                    long copied = 0;
+                    long nextProgress = 2 * 1024 * 1024;
+                    while (true)
+                    {
+                        var read = await source.ReadAsync(buffer, cancellationToken);
+                        if (read == 0) break;
+                        await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                        copied += read;
+                        if (copied >= nextProgress || copied == sizeBytes)
+                        {
+                            copyProgress?.Invoke(copied);
+                            nextProgress = copied + 2 * 1024 * 1024;
+                        }
+                    }
+                    finishing?.Invoke();
                     await target.FlushAsync(cancellationToken);
                 }
 
                 if (new FileInfo(partialDestination).Length != sizeBytes)
                 {
-                    throw new IOException("The staged media copy did not match the validated download size.");
+                    throw new IOException("The staged media copy did not match the received transfer size.");
                 }
 
                 File.Move(partialDestination, destination);

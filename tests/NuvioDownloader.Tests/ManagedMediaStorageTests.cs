@@ -88,6 +88,35 @@ public sealed class ManagedMediaStorageTests
     }
 
     [Fact]
+    public async Task PublishWithProgress_ReportsCopyBytesBeforeFinishing()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "media"));
+            var storage = await CreateStorageAsync(root);
+            var movie = new SavedMovie("library-row", "tt1234569", "Copy Progress", "2024", DateTimeOffset.UtcNow, null, null);
+            var sizeBytes = 4 * 1024 * 1024 + 123;
+            var candidate = new DownloadCandidate(new Uri("https://example.invalid/movie.mkv"), "movie.mkv", "test", sizeBytes, true, false, new Dictionary<string, string>());
+            var stagingPath = storage.CreateStagingPath(movie.ContentId);
+            await File.WriteAllBytesAsync(stagingPath, new byte[sizeBytes]);
+            var reportedBytes = new List<long>();
+            var finishingCalled = false;
+
+            var published = await storage.PublishWithProgressAsync(movie, candidate, stagingPath, sizeBytes,
+                reportedBytes.Add, () => finishingCalled = true);
+
+            Assert.True(reportedBytes.Count >= 2);
+            Assert.True(reportedBytes[0] >= 2 * 1024 * 1024);
+            Assert.Equal(sizeBytes, reportedBytes[^1]);
+            Assert.True(reportedBytes.Zip(reportedBytes.Skip(1), (left, right) => left <= right).All(isMonotonic => isMonotonic));
+            Assert.True(finishingCalled);
+            Assert.True(File.Exists(published.FullPath));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public async Task DeleteManagedMovieAsync_RefusesChangedRegisteredFile()
     {
         var root = CreateTestRoot();

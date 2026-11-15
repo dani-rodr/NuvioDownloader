@@ -17,7 +17,6 @@ services:
       APP_CONTROL_INBOX: /app/control/inbox
       APP_UPDATE_STATUS_PATH: /app/control/status/update-status.json
       HOME: /tmp
-      FFPROBE_PATH: ffprobe
       REQUIRE_MEDIA_STORAGE_MARKERS: "true"
       MEDIA_STORAGE_ID: ${MEDIA_STORAGE_ID:?Set MEDIA_STORAGE_ID to the SSD marker ID}
     ports:

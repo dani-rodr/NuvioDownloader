@@ -17,14 +17,13 @@ namespace NuvioDownloader.Tests;
 public sealed class DownloadCoordinatorTests
 {
     [Fact]
-    public async Task DownloadCandidateAsync_RejectsHtmlBeforeValidationOrPublication()
+    public async Task DownloadCandidateAsync_RejectsHtmlBeforePublication()
     {
         var root = CreateTestRoot();
         try
         {
             var storage = new FakeStorage(root);
-            var validator = new FakeValidator();
-            var coordinator = CreateCoordinator(storage, validator, new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            var coordinator = CreateCoordinator(storage, new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("<html>not a movie</html>", System.Text.Encoding.UTF8, "text/html")
             }), sizeBytes: 24);
@@ -33,8 +32,30 @@ public sealed class DownloadCoordinatorTests
 
             var job = Assert.Single(coordinator.GetJobs());
             Assert.Equal(DownloadStatus.Failed, job.Status);
-            Assert.False(validator.Called);
             Assert.False(storage.Published);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadCandidateAsync_PublishesWithoutLocalVideoValidation()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var storage = new FakeStorage(root);
+            var coordinator = CreateCoordinator(storage, new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([1, 2, 3, 4])
+            }), sizeBytes: 4);
+
+            await RunJobAsync(coordinator);
+
+            Assert.Equal(DownloadStatus.Completed, Assert.Single(coordinator.GetJobs()).Status);
+            Assert.True(storage.Published);
         }
         finally
         {
@@ -50,7 +71,7 @@ public sealed class DownloadCoordinatorTests
         {
             var storage = new FakeStorage(root);
             var handler = new StubHandler(_ => throw new InvalidOperationException("HTTP request should not be sent"));
-            var coordinator = CreateCoordinator(storage, new FakeValidator(), handler, sizeBytes: 101, maximumBytes: 100);
+            var coordinator = CreateCoordinator(storage, handler, sizeBytes: 101, maximumBytes: 100);
 
             await RunJobAsync(coordinator);
 
@@ -77,7 +98,7 @@ public sealed class DownloadCoordinatorTests
             var newer = new ManagedMovieFile("tt0000003", "Newer", "newer.mkv", Path.Combine(root, "newer.mkv"), 8,
                 DateTimeOffset.UtcNow.AddDays(-1), DateTime.UtcNow, IsAutomaticallyManaged: true, NuvioAddedAt: DateTimeOffset.UtcNow.AddDays(-2));
             var storage = new FakeStorage(root) { Files = [newer, manual, oldest], AvailableBytes = 0 };
-            var coordinator = CreateCoordinator(storage, new FakeValidator(), new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            var coordinator = CreateCoordinator(storage, new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent([1, 2, 3, 4])
             }), sizeBytes: 4);
@@ -105,7 +126,7 @@ public sealed class DownloadCoordinatorTests
             var storage = new FakeStorage(root);
             var gate = new MaintenanceGate();
             var firstHandler = new PauseThenSuccessHandler();
-            var firstCoordinator = CreateCoordinator(storage, new FakeValidator(), firstHandler, 4, gate: gate);
+            var firstCoordinator = CreateCoordinator(storage, firstHandler, 4, gate: gate);
             await firstCoordinator.StartAsync(CancellationToken.None);
             await firstCoordinator.WaitForRecoveryAsync();
             await firstCoordinator.QueueAsync(movie);
@@ -124,7 +145,7 @@ public sealed class DownloadCoordinatorTests
 
             var resumedGate = new MaintenanceGate(startClosed: true);
             var resumedHandler = new PauseThenSuccessHandler(firstRequestPauses: false);
-            var resumedCoordinator = CreateCoordinator(storage, new FakeValidator(), resumedHandler, 4, gate: resumedGate);
+            var resumedCoordinator = CreateCoordinator(storage, resumedHandler, 4, gate: resumedGate);
             await resumedCoordinator.StartAsync(CancellationToken.None);
             await resumedCoordinator.WaitForRecoveryAsync();
             Assert.True(Assert.Single(resumedCoordinator.GetJobs()).Status is DownloadStatus.Queued or DownloadStatus.Paused);
@@ -160,7 +181,7 @@ public sealed class DownloadCoordinatorTests
             Directory.CreateDirectory(stateRoot);
             await File.WriteAllTextAsync(Path.Combine(stateRoot, "download-queue.json"), "{broken");
             var coordinator = CreateCoordinator(
-                new FakeStorage(root), new FakeValidator(),
+                new FakeStorage(root),
                 new StubHandler(_ => throw new InvalidOperationException("HTTP request should not be sent")), 4);
 
             await coordinator.StartAsync(CancellationToken.None);
@@ -187,7 +208,7 @@ public sealed class DownloadCoordinatorTests
             await File.WriteAllTextAsync(Path.Combine(stateRoot, "download-queue.json"),
                 "{\"schemaVersion\":1,\"jobs\":[{\"id\":\"row\",\"contentId\":\"tt1234567\",\"title\":\"Test Movie\",\"releaseInfo\":\"2026\",\"addedAt\":\"2026-11-14T00:00:00+00:00\",\"stagingFileName\":null,\"bytesReceived\":0,\"cancelled\":true}]}");
             var coordinator = CreateCoordinator(
-                new FakeStorage(root), new FakeValidator(),
+                new FakeStorage(root),
                 new StubHandler(_ => throw new InvalidOperationException("Cancelled work must not be requested")), 4);
 
             await coordinator.StartAsync(CancellationToken.None);
@@ -224,7 +245,7 @@ public sealed class DownloadCoordinatorTests
             await new LibraryDatabaseInitializer(contexts, Options.Create(new LibraryCheckOptions()),
                 NullLogger<LibraryDatabaseInitializer>.Instance).StartAsync(CancellationToken.None);
 
-            var first = CreateCoordinator(new FakeStorage(root), new FakeValidator(),
+            var first = CreateCoordinator(new FakeStorage(root),
                 new StubHandler(_ => throw new InvalidOperationException("Drained recovery must not issue requests")), 4,
                 gate: new MaintenanceGate(startClosed: true), databaseContexts: contexts);
             await first.StartAsync(CancellationToken.None);
@@ -233,7 +254,7 @@ public sealed class DownloadCoordinatorTests
             Assert.False(File.Exists(queuePath));
 
             await File.WriteAllTextAsync(queuePath, "{broken");
-            var second = CreateCoordinator(new FakeStorage(root), new FakeValidator(),
+            var second = CreateCoordinator(new FakeStorage(root),
                 new StubHandler(_ => throw new InvalidOperationException("Drained recovery must not issue requests")), 4,
                 gate: new MaintenanceGate(startClosed: true), databaseContexts: contexts);
             await second.StartAsync(CancellationToken.None);
@@ -262,7 +283,7 @@ public sealed class DownloadCoordinatorTests
             var storage = new FakeStorage(root);
             var firstGate = new MaintenanceGate();
             var firstHandler = new PauseThenSuccessHandler();
-            var first = CreateCoordinator(storage, new FakeValidator(), firstHandler, 4, gate: firstGate);
+            var first = CreateCoordinator(storage, firstHandler, 4, gate: firstGate);
             await first.StartAsync(CancellationToken.None);
             await first.WaitForRecoveryAsync();
             await first.QueueAsync(new SavedMovie("row1", "tt1111111", "First Movie", "2025", DateTimeOffset.UtcNow, null, null));
@@ -277,7 +298,7 @@ public sealed class DownloadCoordinatorTests
 
             var resumedGate = new MaintenanceGate(startClosed: true);
             var resumedHandler = new PauseThenSuccessHandler(firstRequestPauses: false);
-            var resumed = CreateCoordinator(storage, new FakeValidator(), resumedHandler, 4, gate: resumedGate);
+            var resumed = CreateCoordinator(storage, resumedHandler, 4, gate: resumedGate);
             await resumed.StartAsync(CancellationToken.None);
             await resumed.WaitForRecoveryAsync();
             Assert.Equal(2, resumed.GetJobs().Count);
@@ -285,7 +306,7 @@ public sealed class DownloadCoordinatorTests
 
             var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
             while (resumed.GetJobs().Count != 2
-                   || resumed.GetJobs().Any(job => job.Status is DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
+                   || resumed.GetJobs().Any(job => job.Status is DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Copying or DownloadStatus.Finishing)
                    || PersistedJobCount(Path.Combine(root, "state", "download-queue.json")) != 0)
             {
                 if (DateTimeOffset.UtcNow >= deadline)
@@ -314,7 +335,7 @@ public sealed class DownloadCoordinatorTests
         {
             var storage = new FakeStorage(root);
             var handler = new PauseThenSuccessHandler();
-            var coordinator = CreateCoordinator(storage, new FakeValidator(), handler, 4);
+            var coordinator = CreateCoordinator(storage, handler, 4);
             await coordinator.StartAsync(CancellationToken.None);
             await coordinator.WaitForRecoveryAsync();
             await coordinator.QueueAsync(new SavedMovie("row", "tt1234567", "Test Movie", "2026", DateTimeOffset.UtcNow, null, null));
@@ -361,7 +382,7 @@ public sealed class DownloadCoordinatorTests
             File.CreateSymbolicLink(symlink, outside);
             var storage = new FakeStorage(root) { StagingPathOverride = symlink };
             var gate = new MaintenanceGate();
-            var coordinator = CreateCoordinator(storage, new FakeValidator(),
+            var coordinator = CreateCoordinator(storage,
                 new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new ByteArrayContent([1, 2, 3, 4])
@@ -393,7 +414,7 @@ public sealed class DownloadCoordinatorTests
         {
             await coordinator.QueueAsync(new SavedMovie("row", "tt1234567", "Test Movie", "2026", DateTimeOffset.UtcNow, null, null));
             var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
-            while (coordinator.GetJobs().Single().Status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
+            while (coordinator.GetJobs().Single().Status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Copying or DownloadStatus.Finishing)
             {
                 if (DateTimeOffset.UtcNow >= deadline)
                 {
@@ -411,7 +432,6 @@ public sealed class DownloadCoordinatorTests
 
     private static DownloadCoordinator CreateCoordinator(
         IManagedMovieStorage storage,
-        FakeValidator validator,
         HttpMessageHandler handler,
         long sizeBytes,
         long maximumBytes = 1024,
@@ -436,7 +456,6 @@ public sealed class DownloadCoordinatorTests
         return new(
             new FakeResolver(sizeBytes),
             storage,
-            validator,
             new SafeDownloadTransport(new FakeHttpClientFactory(new HttpClient(handler))),
             Options.Create(new MediaOptions
             {
@@ -462,7 +481,7 @@ public sealed class DownloadCoordinatorTests
     private static async Task WaitForTerminalJobAsync(DownloadCoordinator coordinator)
     {
         var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
-        while (coordinator.GetJobs().Single().Status is DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
+        while (coordinator.GetJobs().Single().Status is DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Copying or DownloadStatus.Finishing)
         {
             if (DateTimeOffset.UtcNow >= deadline)
             {
@@ -522,17 +541,6 @@ public sealed class DownloadCoordinatorTests
             Task.FromResult(new SourceSearchResult(
                 [new DownloadCandidate(new Uri("https://media.example/movie.mkv"), "movie.mkv", "test", sizeBytes, true, false, new Dictionary<string, string>())],
                 0));
-    }
-
-    private sealed class FakeValidator : IVideoFileValidator
-    {
-        public bool Called { get; private set; }
-
-        public Task ValidateAsync(string filePath, CancellationToken cancellationToken = default)
-        {
-            Called = true;
-            return Task.CompletedTask;
-        }
     }
 
     private sealed class FakeStorage(string root) : IManagedMovieStorage

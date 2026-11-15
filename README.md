@@ -8,7 +8,6 @@ Nuvio remains the preferred library/client. Library refresh is detection-only: i
 
 - .NET 11 SDK for local development, or Docker for container use
 - Docker Compose for local/container workflows
-- `ffprobe` for local runs (the application image includes it)
 - Nuvio and AIOStreams credentials in a private local `.env`; Jellyfin credentials are managed separately in Settings and encrypted in SQLite; see [Configuration](#configuration)
 - A non-default `ADMIN_USERNAME` and `ADMIN_PASSWORD`; there are no default admin credentials
 
@@ -31,7 +30,7 @@ dotnet.exe run --project src/NuvioDownloader.Web --launch-profile https
 
 ## Run with Docker Compose
 
-The default `compose.yaml` builds the .NET image, runs as the configured numeric UID/GID, installs `ffprobe` in the image, and persists app data under `./data`.
+The default `compose.yaml` builds the .NET image, runs as the configured numeric UID/GID, and persists app data under `./data`.
 
 ```sh
 cp .env.example .env
@@ -97,7 +96,7 @@ Integration-setting reads reveal only safe configuration status. Nuvio/AIOStream
 
 - Movies render from the last complete SQLite snapshot. A hosted checker runs at startup and on the configured interval (default 1 minute); manual refresh is available. Failed/incomplete reads preserve the prior snapshot. The first successful read is a baseline.
 - Source-size estimates never download media. An initial scanner can search saved movies with at most two concurrent source searches; terminal checks are not automatically repeated on estimate expiry. Users can explicitly retry. Starting a download re-resolves and revalidates its source.
-- Downloads are user-initiated unless Auto-manage is explicitly enabled. Auto-manage does not backfill saved items already present when enabled and skips new saves whose latest initial source check is `NoSources`; an unknown estimate or failed source check is not treated as proof that no source exists. All downloads use eligible cached HTTPS AIOStreams candidates with a named non-local source. They are staged, size/free-space constrained, checked with `ffprobe`, and published only after successful transfer. Partial files are not treated as completed media.
+- Downloads are user-initiated unless Auto-manage is explicitly enabled. Auto-manage does not backfill saved items already present when enabled and skips new saves whose latest initial source check is `NoSources`; an unknown estimate or failed source check is not treated as proof that no source exists. All downloads use eligible cached HTTPS AIOStreams candidates with a named non-local source. They are staged, size/free-space constrained, reject obvious non-media responses, and are published only after successful transfer. The app does not run local video-content validation; it reports transfer and staging-to-library copy progress separately. Partial files are not treated as completed media.
 - Downloaded status is based on a file verified present on configured storage, not Jellyfin membership. A safely mapped Jellyfin path can establish present or missing; unsafe/unmapped paths remain unknown. The “Not downloaded” view includes only Nuvio-saved movies confirmed missing from storage and excludes queued/downloading or unknown-availability items.
 - Delete-local is limited to app-managed registry entries under `MEDIA_ROOT`; it does not unsave a Nuvio movie. A Jellyfin-visible movie whose ID differs from the download's ID can be matched by its stored path relative to the configured Jellyfin root, but only an unambiguous exact match to one registered app-managed path is deletable. Confirmation previews filename-matched sidecars or all contents of a dedicated movie folder; shared-root unrelated files are left alone. Missing or mismatched storage markers, symlink paths, changed file metadata, active downloads, and unregistered/ambiguous files block deletion. After local deletion the app requests a Jellyfin scan and shows that refresh as a separate operation. Auto-manage removal applies only to auto-managed files and requires absence in two successful Nuvio snapshots; manual downloads remain untouched.
 - SQLite DB and WAL files must remain persistent and protected by app-UID filesystem permissions. Do not copy only the main DB while it is in use. Live backups use SQLite's online backup API and restore verification must use a new isolated state directory. Backups contain private library metadata.

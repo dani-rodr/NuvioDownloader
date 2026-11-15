@@ -16,7 +16,6 @@ namespace NuvioDownloader.Infrastructure.Downloads;
 public sealed class DownloadCoordinator(
     IMovieSourceResolver sourceResolver,
     IManagedMovieStorage storage,
-    IVideoFileValidator videoFileValidator,
     SafeDownloadTransport downloadTransport,
     IOptions<MediaOptions> mediaOptions,
     IApplicationEventLog eventLog,
@@ -83,7 +82,7 @@ public sealed class DownloadCoordinator(
         try
         {
             if (_jobs.TryGetValue(movie.ContentId, out var existing)
-                && existing.Status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
+                && existing.Status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Copying or DownloadStatus.Finishing)
             {
                 throw new InvalidOperationException("A download for this movie is already in progress.");
             }
@@ -575,13 +574,16 @@ public sealed class DownloadCoordinator(
             throw new IOException("The source ended before the advertised media size was received.");
         }
 
-        SetJob(movie, DownloadStatus.Validating, received, totalBytes, null);
-        await videoFileValidator.ValidateAsync(stagingPath, cancellationToken);
+        SetJob(movie, DownloadStatus.Copying, 0, received, null);
+        void ReportCopyProgress(long copied) => SetJob(movie, DownloadStatus.Copying, copied, received, null);
+        void ReportFinishing() => SetJob(movie, DownloadStatus.Finishing, received, received, null);
         var published = automaticallyManaged
-            ? await storage.PublishAutomaticallyAsync(movie, candidate, stagingPath, received, cancellationToken)
-            : await storage.PublishAsync(movie, candidate, stagingPath, received, cancellationToken);
+            ? await storage.PublishAutomaticallyWithProgressAsync(movie, candidate, stagingPath, received,
+                ReportCopyProgress, ReportFinishing, cancellationToken)
+            : await storage.PublishWithProgressAsync(movie, candidate, stagingPath, received,
+                ReportCopyProgress, ReportFinishing, cancellationToken);
         SetJob(movie, DownloadStatus.Completed, received, totalBytes ?? received, null);
-        await eventLog.WriteAsync("Information", "download.published", "Download validated and published to managed storage.", movie.ContentId, movie.Title);
+        await eventLog.WriteAsync("Information", "download.published", "Download transferred and published to managed storage.", movie.ContentId, movie.Title);
         if (jellyfin is not null)
         {
             try { await jellyfin.NotifyMovieCreatedAsync(published.FullPath, cancellationToken); }

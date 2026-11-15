@@ -50,7 +50,6 @@ public static class DependencyInjection
             {
                 throw new InvalidOperationException("MIN_FREE_SPACE_BYTES must not be negative and MAX_DOWNLOAD_BYTES must be positive.");
             }
-            options.FfprobePath = configuration["FFPROBE_PATH"] ?? "ffprobe";
             options.RequireStorageMarkers = ParseOptionalBool(configuration["REQUIRE_MEDIA_STORAGE_MARKERS"], "REQUIRE_MEDIA_STORAGE_MARKERS") ?? false;
             options.StorageId = configuration["MEDIA_STORAGE_ID"] ?? string.Empty;
         });
@@ -109,7 +108,6 @@ public static class DependencyInjection
         services.AddSingleton<IMovieSourcePreviewService, MovieSourcePreviewService>();
         services.AddSingleton<SqliteManagedMovieRegistry>();
         services.AddSingleton<IManagedMovieStorage, ManagedMediaStorage>();
-        services.AddSingleton<IVideoFileValidator, FfprobeVideoFileValidator>();
         services.AddSingleton<IMaintenanceGate>(_ => new MaintenanceGate(startClosed: true));
         services.AddSingleton<IApplicationEventLog>(provider => new SqliteApplicationEventLog(
             configuration["APP_STATE_DIR"] ?? "./data/state",

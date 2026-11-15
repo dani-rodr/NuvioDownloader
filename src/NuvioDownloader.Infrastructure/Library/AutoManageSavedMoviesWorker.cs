@@ -175,7 +175,7 @@ public sealed class AutoManageSavedMoviesWorker(
         var localIds = (await storage.GetManagedMoviesAsync(cancellationToken)).Where(file => file.IsPresent)
             .Select(file => file.ContentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var activeIds = downloads.GetJobs().Where(job => job.Status is DownloadStatus.Queued or DownloadStatus.Paused
-                or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
+                or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Copying or DownloadStatus.Finishing)
             .Select(job => job.ContentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var context = sourceChecks.CaptureContext();
         var eligible = movies.Where(movie => !suppressed.Contains(movie.ContentId)

@@ -16,6 +16,12 @@ public interface IManagedMovieStorage
     Task<ManagedMovieFile> PublishAutomaticallyAsync(SavedMovie movie, DownloadCandidate candidate, string stagingPath,
         long sizeBytes, CancellationToken cancellationToken = default) =>
         PublishAsync(movie, candidate, stagingPath, sizeBytes, cancellationToken);
+    Task<ManagedMovieFile> PublishWithProgressAsync(SavedMovie movie, DownloadCandidate candidate, string stagingPath,
+        long sizeBytes, Action<long> copyProgress, Action finishing, CancellationToken cancellationToken = default) =>
+        PublishAsync(movie, candidate, stagingPath, sizeBytes, cancellationToken);
+    Task<ManagedMovieFile> PublishAutomaticallyWithProgressAsync(SavedMovie movie, DownloadCandidate candidate, string stagingPath,
+        long sizeBytes, Action<long> copyProgress, Action finishing, CancellationToken cancellationToken = default) =>
+        PublishAutomaticallyAsync(movie, candidate, stagingPath, sizeBytes, cancellationToken);
     Task DeleteManagedMovieAsync(string contentId, CancellationToken cancellationToken = default);
     Task<MovieDeletionPlan> PreviewManagedMovieDeletionAsync(string contentId, CancellationToken cancellationToken = default) =>
         Task.FromException<MovieDeletionPlan>(new NotSupportedException("Deletion previews are not supported by this storage implementation."));

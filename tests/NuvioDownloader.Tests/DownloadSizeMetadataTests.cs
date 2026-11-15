@@ -118,7 +118,6 @@ public sealed class DownloadSizeMetadataTests
         return new(
             new TestResolver(estimate),
             storage,
-            new TestValidator(),
             new SafeDownloadTransport(new TestHttpClientFactory(new HttpClient(new TestHandler(content)))),
             Options.Create(new MediaOptions { StateRoot = stateRoot, MinimumFreeSpaceBytes = 0, MaximumDownloadBytes = maximumBytes }),
             new TestEventLog(),
@@ -141,7 +140,7 @@ public sealed class DownloadSizeMetadataTests
         {
             await coordinator.QueueAsync(new SavedMovie("row", "tt1234567", "Test Movie", "2026", DateTimeOffset.UtcNow, null, null));
             var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
-            while (coordinator.GetJobs().Single().Status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
+            while (coordinator.GetJobs().Single().Status is DownloadStatus.Queued or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Copying or DownloadStatus.Finishing)
             {
                 if (DateTimeOffset.UtcNow >= deadline)
                 {
@@ -193,11 +192,6 @@ public sealed class DownloadSizeMetadataTests
         }
 
         public Task DeleteManagedMovieAsync(string contentId, CancellationToken cancellationToken = default) => Task.CompletedTask;
-    }
-
-    private sealed class TestValidator : IVideoFileValidator
-    {
-        public Task ValidateAsync(string filePath, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
     private sealed class TestHttpClientFactory(HttpClient client) : IHttpClientFactory

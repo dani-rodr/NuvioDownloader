@@ -16,7 +16,7 @@
 - [x] Load the last complete Nuvio library snapshot from SQLite without waiting for a page-time remote call; check at startup, on schedule, or manually; retain failed snapshots.
 - [x] Add manual AIOStreams search and accept only cached HTTPS URL candidates from a named non-local source.
 - [x] Add a single background download worker with progress, cancellation, bounded queue, size limits, staging/destination free-space reserves, and safe HTTPS redirect handling.
-- [x] Validate a video stream with `ffprobe` before publishing; reject obvious non-media content types.
+- [x] Reject obvious non-media content types before publishing; local video-content validation is intentionally not performed.
 - [x] Treat AIOStreams source-size metadata as an estimate; use actual HTTP Content-Length when available and reject truncated/oversized transfer bodies.
 - [x] Persist the managed-file registry and constrain delete-local to registered paths under `MEDIA_ROOT`, refusing symlink paths and changed file metadata.
 - [ ] Validate and release durable SQLite user-requested download recovery; after update, re-resolve cached sources and restart from byte zero (no byte-range continuation).

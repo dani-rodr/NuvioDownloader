@@ -14,7 +14,6 @@ services:
       MEDIA_ROOT: /app/data/media/movies
       DOWNLOAD_STAGING_ROOT: /app/data/staging
       APP_STATE_DIR: /app/data/state
-      FFPROBE_PATH: ffprobe
     ports:
       - "127.0.0.1:${HOST_PORT:-5082}:8080"
     volumes:
