@@ -143,9 +143,9 @@ internal static class UpdaterCommand
             await error.WriteLineAsync("Updater request is invalid or unavailable.");
             return 4;
         }
-        catch (UpdaterOperationException)
+        catch (UpdaterOperationException exception)
         {
-            await error.WriteLineAsync("Updater operation failed safely.");
+            await error.WriteLineAsync($"Updater operation failed safely ({exception.Code}).");
             return 5;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)

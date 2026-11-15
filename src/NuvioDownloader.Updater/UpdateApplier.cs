@@ -629,6 +629,7 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
                 await stream.FlushAsync(cancellationToken);
                 stream.Flush(flushToDisk: true);
             }
+            if (OperatingSystem.IsLinux()) File.SetUnixFileMode(temporary, mode);
             if (OperatingSystem.IsLinux() && enforceLinuxLayout && !LinuxFileMetadata.SetOwnerGroup(temporary, owner, group))
                 throw new UpdaterOperationException("ControlStorageUnavailable");
             File.Move(temporary, path, overwrite: true);
