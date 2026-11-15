@@ -1,79 +1,104 @@
 # Nuvio Downloader
 
-A .NET 11 Blazor Web App for manually viewing saved Nuvio movies, downloading an explicitly selected cached AIOStreams result, and deleting only files registered as managed by this app.
+A .NET 11 Blazor Web App for manually managing saved **movies only** from a Nuvio library. It displays the last complete library snapshot and local storage state, lets an administrator request downloads from eligible cached AIOStreams sources, and can delete only files registered as managed by this application.
 
-Automatic sync is intentionally not enabled. The same application operations are designed to support a future sync worker, Jellyfin refresh, and Home Assistant notification integration.
+Nuvio remains the preferred library/client. Library refresh is detection-only: it does not edit Nuvio, automatically download, or delete local files when a movie is unsaved. Jellyfin and Home Assistant values are reserved configuration placeholders; the app makes no calls to those services.
 
 ## Requirements
 
-- .NET 11 SDK
-- `ffprobe` (from FFmpeg), required to verify a video stream before publishing downloads
-- Nuvio email/password and the Nuvio API client key in local `.env`
-- AIOStreams manifest URL, configuration UUID, and configuration password in local `.env`
-- Optional Jellyfin and Home Assistant settings in local `.env` (not used by the app yet)
+- .NET 11 SDK for local development, or Docker for container use
+- Docker Compose for local/container workflows
+- `ffprobe` for local runs (the application image includes it)
+- Nuvio and AIOStreams credentials in a private local `.env`; see [Configuration](#configuration)
+- A non-default `ADMIN_USERNAME` and `ADMIN_PASSWORD`; there are no default admin credentials
 
-## Local run
+## Quick start: local development
 
-1. Copy `.env.example` to `.env` and fill the Nuvio/AIOStreams credentials. `.env` is ignored by Git. Leave optional Jellyfin/Home Assistant values blank until those integrations are implemented.
-2. Keep the default local destination for initial testing:
-
-   ```dotenv
-   MEDIA_ROOT=./data/media/movies
-   DOWNLOAD_STAGING_ROOT=./data/staging
-   APP_STATE_DIR=./data/state
-   MAX_DOWNLOAD_BYTES=107374182400
-   FFPROBE_PATH=ffprobe
-   ```
-
-3. Run the app from the repository root:
+1. Copy `.env.example` to `.env`; fill in the required Nuvio/AIOStreams and administrator settings. Keep `.env` private (mode `0600` is appropriate); it is ignored by Git. Never paste its values into logs, issues, or chat.
+2. Run the HTTPS launch profile from the repository root:
 
    ```sh
-   dotnet run --project src/NuvioDownloader.Web
+   dotnet run --project src/NuvioDownloader.Web --launch-profile https
    ```
 
-The app loads `.env` only when a process environment variable with the same name is not already set. Use a shell or deployment environment variable to override local settings. `ADMIN_USERNAME` and `ADMIN_PASSWORD` protect the entire application; protect `.env` with restrictive permissions. These values must never be shown in the UI or logs, and there is no default administrator account. Direct HTTP login is rejected.
+3. Open <https://localhost:7071> and trust the local ASP.NET Core development certificate if prompted. The profile also opens an HTTP listener, but login and credential entry reject untrusted HTTP; use HTTPS for interactive access.
 
-### Cloudflared HTTPS proxy
+The app reads `.env` only when a same-named process environment variable is not already set. Environment variables therefore override local values. For this WSL workspace, use `dotnet.exe` via PowerShell, for example:
 
-The app can recognize HTTPS terminated by the Home Assistant Cloudflared add-on only when `TRUSTED_PROXY_IPS` contains the **exact source IP address observed by the app** for that connector. Do not use the whole LAN as a trusted proxy network. Forwarded headers are limited to one hop and ignored from all other peers. The tunnel origin is `http://192.168.0.169:80`; its final hop to the app remains HTTP. Cloudflare Access is optional defense in depth; the app itself requires administrator sign-in for Movies, Settings, Logs, and all interactive operations. Direct HTTP login continues to return 426. Verify the HTTPS hostname and administrator login before sending credentials.
-
-## Run with Docker
-
-Docker Compose is the recommended way to try the app. Docker builds the .NET 11 image and installs `ffprobe` in the runtime container. Your local `.env` is passed to the container but is excluded from the Docker build context and image.
-
-1. Copy `.env.example` to `.env` and fill in the Nuvio and AIOStreams settings.
-2. If your host user/group IDs are not `1000`, set `LOCAL_UID` and `LOCAL_GID` in `.env` to the output of `id -u` and `id -g`. This keeps files created in the mounted data directory owned by your user.
-3. Build and start the container:
-
-   ```sh
-   mkdir -p data/media/movies data/staging data/state
-   docker compose up --build -d
-   ```
-
-4. The Compose endpoint is HTTP-only and direct login is rejected. For interactive local use, configure non-default `ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, then run `dotnet run --project src/NuvioDownloader.Web --launch-profile https` and open <https://localhost:7071>. Trust the local .NET development certificate as prompted. Never enable credentials over the HTTP endpoint.
-
-Movies, staging files, application state, and the managed-file registry are persisted under `./data`, mounted at `/app/data` inside the container. Compose overrides the media paths to container paths; the host media directory remains `./data/media/movies`.
-
-To see container logs, run `docker compose logs -f`. Stop the app with `docker compose down`; your data remains under `./data`.
-
-## Proxmox Docker LXC deployment
-
-The `compose.lxc.yaml` file is for the unprivileged Docker LXC only. It uses an image published to the private GHCR package and assumes the Proxmox host already bind-mounts the SSD media directory at `/media` inside the LXC:
-
-```text
-Proxmox: /mnt/pve/ssd-kingston/media/movies      → LXC: /media/movies
-Proxmox: /mnt/pve/ssd-kingston/media/.nuvio-staging → LXC: /media/.nuvio-staging
-LXC:     /opt/nuvio-downloader/state             → app: /app/data/state
+```powershell
+dotnet.exe run --project src/NuvioDownloader.Web --launch-profile https
 ```
 
-The container receives only the `movies` and `.nuvio-staging` folders, not the sibling `tv` directory. The media identity guard is enabled in this Compose file and fails closed if either expected marker is missing or has a different ID. Keep the registry and data-protection keys in local LXC state.
+## Run with Docker Compose
 
-### Prepare the Proxmox SSD markers
-
-Run once on the Proxmox host **only after confirming the SSD is mounted**. This writes two small marker files on the SSD and prints the ID to copy into the LXC `.env`:
+The default `compose.yaml` builds the .NET image, runs as the configured numeric UID/GID, installs `ffprobe` in the image, and persists app data under `./data`.
 
 ```sh
-mountpoint -q /mnt/pve/ssd-kingston || { echo "Kingston SSD is not mounted"; exit 1; }
+cp .env.example .env
+mkdir -p data/media/movies data/staging data/state
+docker compose up --build -d
+docker compose ps
+docker compose logs -f
+```
+
+Set `LOCAL_UID` and `LOCAL_GID` in `.env` to `id -u` and `id -g` if your local account is not 1000:1000. Compose publishes HTTP on loopback by default (`127.0.0.1:5082`); direct HTTP is not a trusted login transport. For browser sign-in, use the local HTTPS launch profile above or configure a verified HTTPS proxy. Stop the container with `docker compose down`; data remains under `./data`.
+
+## Configuration
+
+`.env.example` documents the available variables. The main groups are:
+
+- **Nuvio:** account credentials, API client key, optional profile ID, API base URL, library-check interval, and opaque profile-generation label.
+- **AIOStreams:** manifest URL, configuration UUID/password, and opaque source-generation label.
+- **Administrator:** `ADMIN_USERNAME` and `ADMIN_PASSWORD`, configured locally only.
+- **Storage:** `MEDIA_ROOT`, `DOWNLOAD_STAGING_ROOT`, `APP_STATE_DIR`, free-space reserve, maximum download size, and `FFPROBE_PATH`.
+- **Deployment:** local Compose UID/GID and port; LXC image tag, media identity, bind address/port, and exact trusted proxy IPs.
+
+Treat addon URLs as secrets because they may embed private configuration tokens. Do not put credentials in source, command-line arguments, or diagnostic output. If Nuvio/AIOStreams configuration is changed outside the Settings helper, also change its corresponding nonsecret generation label (`NUVIO_LIBRARY_PROFILE_GENERATION` or `AIOSTREAMS_SOURCE_GENERATION`) so old-account cache data cannot be reused. The labels are not secrets or cache keys.
+
+Optional Jellyfin/Home Assistant environment variables are inert; populating them does not enable integrations. Never add admin credential editing to the integration credential flow.
+
+## Architecture
+
+```text
+src/
+  NuvioDownloader.Core/           Domain models and integration contracts
+  NuvioDownloader.Application/    Use cases and application operations
+  NuvioDownloader.Infrastructure/ Nuvio/AIOStreams clients, SQLite, storage, workers
+  NuvioDownloader.Web/            Blazor UI and web host
+  NuvioDownloader.Updater/        Privileged updater and credential control handler
+tests/
+  NuvioDownloader.Tests/
+```
+
+The Web App uses Blazor Interactive Server rendering. `nuvio.db` in `APP_STATE_DIR` is the authority for complete movie snapshots and history, nonsecret estimates/settings, managed-file records, requested-download recovery, bounded events, and opaque cache generations/fences. Legacy JSON files are validated one-time import sources, not ongoing stores. Credentials, stream candidates/URLs, headers, and raw API responses are not persisted in SQLite.
+
+The app authenticates every application page and interactive operation with the configured Administrator role; only minimal static assets, generic health checks, and login are anonymous. Login and credential submission require verified HTTPS. Behind a TLS proxy, forwarded headers are trusted only from exact `TRUSTED_PROXY_IPS` values and one hop; never trust the whole LAN. Cloudflare Access is optional defense in depth, not a substitute for app authentication.
+
+## Current behavior and safety
+
+- Movies render from the last complete SQLite snapshot. A hosted checker runs at startup and on the configured interval (default 15 minutes); manual refresh is available. Failed/incomplete reads preserve the prior snapshot. The first successful read is a baseline; later membership changes appear in Changes.
+- Source-size estimates never download media. An initial scanner can search saved movies with at most two concurrent source searches; terminal checks are not automatically repeated on estimate expiry. Users can explicitly retry. Starting a download re-resolves and revalidates its source.
+- Downloads are user-initiated, limited to eligible cached HTTPS AIOStreams candidates with a named non-local source. They are staged, size/free-space constrained, checked with `ffprobe`, and published only after successful transfer. Partial files are not treated as completed media.
+- Delete-local is limited to app-managed registry entries under `MEDIA_ROOT`; it does not unsave a Nuvio movie. Removing a movie from Nuvio never deletes local media or cancels jobs.
+- SQLite DB and WAL files must remain persistent and protected by app-UID filesystem permissions. Do not copy only the main DB while it is in use. Live backups use SQLite's online backup API and restore verification must use a new isolated state directory. Backups contain private library metadata.
+- No automatic library reconciliation, eviction, Jellyfin API call, or Home Assistant API call is active.
+
+## Production: Proxmox Docker LXC
+
+`compose.lxc.yaml` is for the unprivileged Docker LXC deployment. It expects the Proxmox SSD to be mounted into the LXC at `/media`, with separate movies and staging bind mounts; app state remains local and persistent under `/opt/nuvio-downloader/state`.
+
+```text
+Proxmox SSD movies      -> LXC /media/movies      -> app /app/data/media/movies
+Proxmox SSD staging    -> LXC /media/.nuvio-staging -> app /app/data/staging
+LXC local state        -> app /app/data/state
+```
+
+Only the movies and staging directories are exposed to the app, not neighboring media folders. Production requires matching host-created `.nuvio-storage-id` markers in both movies and staging. Missing/mismatched markers fail closed; the app must not create fallback storage. Do not change mounts, permissions recursively, or media ownership as a troubleshooting shortcut.
+
+Create the marker files on the Proxmox host only after verifying the SSD is mounted. Run once, retain the printed ID, and set that same value in the LXC `.env` as `MEDIA_STORAGE_ID`:
+
+```sh
+mountpoint -q /mnt/pve/ssd-kingston || { echo "SSD is not mounted"; exit 1; }
 test -d /mnt/pve/ssd-kingston/media/movies || exit 1
 test -d /mnt/pve/ssd-kingston/media/.nuvio-staging || exit 1
 MEDIA_STORAGE_ID="$(openssl rand -hex 16)"
@@ -83,106 +108,46 @@ printf '%s\n' "$MEDIA_STORAGE_ID" | tee \
 printf 'Set MEDIA_STORAGE_ID=%s in the LXC .env\n' "$MEDIA_STORAGE_ID"
 ```
 
-Do not generate a new marker ID on every restart. If the SSD is absent at LXC startup, the mounted paths should not contain these markers; app operations and `/health/ready` then fail closed instead of creating local fallback directories.
+Do not regenerate the ID on restart. If the SSD is absent, the markers must not be recreated on the LXC root filesystem; readiness and media operations should fail closed.
 
-### Publish and deploy an image
+### Initial deployment prerequisites
 
-The GitHub Actions workflow `.github/workflows/publish-container.yml` runs the test suite on pull requests. Pushes to `master` publish tested images only when application, test, or image-build inputs change; documentation and deployment-only changes do not publish a new image. Version-tag pushes publish tested images to `ghcr.io/dani-rodr/nuviodownloader`, including a `sha-<full-commit>` tag and `latest`. Use the full-SHA tag for deployment; treat it as a stable reference for that source revision, not as a registry-enforced immutable tag. The package should remain private. GitHub Actions receives no Nuvio or AIOStreams credentials. Publishing an image does not replace the running container immediately; the enabled LXC timer detects and safely applies a new image digest after its configured interval and maintenance-idle checks.
+Initial LXC provisioning is an operator task; do not run these steps against an existing deployment without a reviewed maintenance window.
 
-For the first deployment, copy `compose.lxc.yaml` and `.env.example` to `/opt/nuvio-downloader` in the LXC (for example, with `scp` from the development machine). Create local state owned by UID/GID 1000:
+1. Verify the SSD mount and create matching identity markers as described above.
+2. Create `/opt/nuvio-downloader/state` owned by UID/GID 1000. Place `compose.lxc.yaml` and a locally configured `.env` there; set `.env` mode `0600`. Copy `.env.example` only for a genuinely new install. Never overwrite an existing `.env`.
+3. Configure non-default administrator and integration credentials locally, plus `IMAGE_TAG` as the full commit SHA reference and `MEDIA_STORAGE_ID`. Configure `TRUSTED_PROXY_IPS` only with the exact verified Cloudflared connector source IP; do not use a LAN subnet. Keep the external hostname allowlist and app-wide authentication.
+4. For a new install, validate Compose configuration and start the container with the full-SHA image reference. Verify `/health/ready`, marker enforcement, and administrator login over the configured HTTPS route before exposing it for normal use.
+5. Install the C# updater using the verified versioned CI artifact, checksum, and a restricted SQLite recovery backup. The installer leaves its timer disabled. Provision the updater's separate root-only read:packages registry credential with `ops/lxc/provision-ghcr-read-credential.sh`; then verify the app, updater service, and fresh zero-work acknowledgment before enabling the timer. Do not give the web container Docker or socket access.
 
-```sh
-install -d -o 1000 -g 1000 -m 0750 /opt/nuvio-downloader/state
-cd /opt/nuvio-downloader
-cp .env.example .env
-chmod 600 .env
-```
+The current origin is LAN HTTP behind the configured trusted HTTPS connector. The final connector-to-origin hop is HTTP and remains part of the trust boundary. Preserve the LAN-only firewall restriction until trusted HTTPS is configured and verified.
 
-Edit `.env` locally and set the integration credentials, `ADMIN_USERNAME` and `ADMIN_PASSWORD` to non-default values, `IMAGE_TAG` to the full SHA tag from the successful Actions run, and `MEDIA_STORAGE_ID` to the exact ID printed on Proxmox. Configure `TRUSTED_PROXY_IPS` to the exact Cloudflared connector source IP (`192.168.0.134` for the current plan) only after confirming that IP. `LXC_HOST_PORT=80` publishes the app on the default HTTP origin port; the app trusts forwarded HTTPS only from the configured connector. All application pages require administrator authentication. Never replace an existing deployment `.env` with `.env.example`; preserve unrelated values and mode `0600`.
+### CI, image publishing, and updates
 
-Create a GitHub classic personal access token with **read:packages** permission. Enter it at the prompt (do not put it in shell history or `.env`) and authenticate the LXC’s Docker client:
+`.github/workflows/publish-container.yml` tests pull requests. Pushes to `master` publish tested images when application/test/image inputs change; docs-only changes do not require a new image. Successful version-tag builds also publish `sha-<full-commit>` and `latest` tags to the private `ghcr.io/dani-rodr/nuviodownloader` package. Use a full commit SHA reference; a tag is not registry-enforced immutable. CI receives no Nuvio/AIOStreams credentials.
 
-```sh
-read -rsp 'GHCR read:packages token: ' GHCR_TOKEN; printf '\n'
-printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username dani-rodr --password-stdin
-unset GHCR_TOKEN
-```
+The deployed update path is the self-contained C# updater installed by `ops/lxc/install-csharp-updater.sh`. The Settings page supports explicit update checks and preferences; the enabled systemd timer performs scheduled checks. New image digests are applied outside the web process only after closing admission and draining active work. The updater uses a digest-pinned image, verifies health and a fresh post-start zero-work acknowledgment, and retains a restricted SQLite recovery backup. The systemd service uses `DOTNET_BUNDLE_EXTRACT_BASE_DIR` for its bundled native SQLite library. Do not replace the container with direct `docker compose up` as a routine update: that bypasses the maintenance/drain and acknowledgment protocol.
 
-Then validate the Compose settings and start the service:
+The installer requires an exact verified updater checksum and a verified restricted pre-cutover SQLite backup; it leaves the timer disabled until post-install validation. The root updater and web app communicate through a narrow file-based control channel. For manual operator actions, use the updater's documented request protocol and preserve its digest/acknowledgment checks; do not invent an alternate deployment path. Never prune rollback images or delete the restricted recovery backup as routine cleanup. Rollback and interrupted-transaction recovery have automated test coverage but should not be described as production-exercised unless separately verified.
 
-```sh
-cd /opt/nuvio-downloader
-docker compose --file compose.lxc.yaml config --quiet
-docker compose --file compose.lxc.yaml pull
-docker compose --file compose.lxc.yaml up -d
-docker compose --file compose.lxc.yaml ps
-```
+For a live SQLite backup, use `SqliteOnlineBackup.CreateAsync` in `NuvioDownloader.Infrastructure.Library.SqliteOnlineBackup`. Verify a restore only with `RestoreAndValidateAsync` into a new isolated target; no production restore UI/command is provided.
 
-Open `http://<LXC-IP>`. Check `docker compose --file compose.lxc.yaml logs -f` and `curl -fsS http://127.0.0.1/health/ready` from the LXC. Readiness is HTTP 200 only when the app can read both expected SSD markers; otherwise it returns 503 without exposing path details.
+## Development checks
 
-### Manual update and rollback
-
-The initial workflow intentionally does **not** replace running containers automatically. Wait until no job is queued, searching, downloading, or validating, then edit `.env` to set `IMAGE_TAG` to the new full-SHA tag and run:
+From the repository root:
 
 ```sh
-docker compose --file compose.lxc.yaml pull
-docker compose --file compose.lxc.yaml up -d
-docker compose --file compose.lxc.yaml ps
+dotnet test NuvioDownloader.slnx --configuration Release
+python tests/test_web_authentication.py
+sh -n ops/lxc/install-csharp-updater.sh ops/lxc/provision-ghcr-read-credential.sh
+git diff --check
 ```
 
-If the new image fails, restore the previous `IMAGE_TAG` and repeat those commands. Keep the previous image tag and local state; do not prune images until the update is verified. Production now runs Release B with durable recovery for explicitly requested downloads.
+In this WSL workspace, use `dotnet.exe` and Windows Python through PowerShell when required by the environment:
 
-### Restricted update helper and credential changes
-
-Production LXC 106 is still on the pre-cleanup deployment: its Python updater timer remains the active image updater, and the one-stage SQLite/C# updater cleanup described here has **not** been deployed. The prior 2026-11-14 rollout deployed commit `0cbb5b2b32498d961b9663cc4cd495ef66c47365` at image digest `sha256:9124d7eb24990ca3fff300261517ddc60b11854d86b4961df9dea0fe5f2eb4927`; readiness, SQLite schema version 2/integrity, empty queue, and a fresh zero-work `Released` acknowledgment were verified. A restricted online database backup and the previous updater helper were retained before that rollout.
-
-The target cleanup installs the self-contained C# updater from the verified artifact and `ops/lxc/install-csharp-updater.sh`; it handles image updates and the narrowly scoped credential request protocol. One manual cutover retires the old Python updater; there is no intermediary deployment or credential service. Create and verify one restricted SQLite recovery backup with the C# updater's `--create-recovery-backup` command before installation. The installer verifies the backup and binary checksums, requires updater units inactive with no outstanding transaction, and leaves the timer disabled for explicit post-validation activation. Provision a separate GitHub credential with **read:packages only** using `ops/lxc/provision-ghcr-read-credential.sh`; the token is entered without terminal echo and stored root-only under `/opt/nuvio-downloader/control`. Do not reuse or expose the web app's permissions to Docker or the Docker socket.
-
-Settings store nonsecret update preferences in SQLite. Missing rows default updates ON; explicit opt-out is preserved, and corrupt, incomplete, or unsupported DB settings fail closed to OFF in both app and privileged updater. The target C# updater pins the discovered image digest, validates SSD identity markers, closes admission through the app's expiring maintenance request, waits for a fresh idle acknowledgment, replaces the container, verifies health and a new-container idle acknowledgment, and rolls back to the previous digest on readiness failure. Its five-minute systemd timer honors configured 15-minute, hourly, six-hour, or daily checks; it does not use webhooks. A GitHub push publishes an image but does not directly replace the container. These C# updater behaviors are still under validation and are not yet the production updater.
-
-The C# updater is the target sole image updater and credential-change handler. CI produces a versioned self-contained Linux x64 binary and checksum. Its SQLite scheduling, digest rollback, credential request handling, recovery backup commands, and one-stage installer remain under validation; production still runs the existing Python image updater until the coordinated cleanup is complete. No web container receives Docker privileges.
-
-Integration credentials in Settings are write-only. Blank fields preserve existing values, and removal requires selecting the matching **Clear** box. The browser/app submits only allowlisted fields over the restricted updater control channel; `ADMIN_USERNAME` and `ADMIN_PASSWORD` are never accepted by this path. Credential application drains work, preserves unrelated `.env` lines and mode `0600`, restarts the app, and verifies readiness. An interrupted credential transaction does not persist a plaintext backup; it fails closed for operator recovery, and the maintenance request expires rather than being renewed indefinitely.
-
-Release B's coordinated replacement succeeded: the app was healthy at the pinned digest, a fresh post-start idle acknowledgment was verified, all four control mounts and UID 1000 access were checked, and the helper reported `UpToDate` with automatic updates on. The subsequent rollout and its verification are recorded below. User-requested jobs restart from byte zero after cached-source re-resolution following an update or rollback; no byte-range continuation is implemented or promised.
-
-The initial source-size scan was deployed from commit `fe505d3b2139d5cfa76d318137555a41fb49af15` at image digest `sha256:67518fde414b8a861f0e943504a7eda6fd24bffbe8cc090577525f3c65b8c37e`. The previous revision's initializer was tested against an isolated database carrying the additive migration-history row before rollout. A restricted online backup of the production SQLite cache was verified before migration; post-deployment readiness, migration version, scan outcomes, fresh idle acknowledgment, and updater-timer restoration were confirmed. The subsequent 2026-11-14 rollout is recorded above; the one-stage cleanup remains pending.
-
-Do not start deployments until the current SSD mount, markers, and ACLs have been verified from inside LXC 106. No Proxmox mount or firewall settings are changed by this repository.
-
-### VS Code tasks and Ctrl+B
-
-The default VS Code build task **Docker: Build and run Nuvio Downloader** creates the local data directories, then runs `docker compose up --build -d`. Run it with **Ctrl+Shift+B**, or use the command palette and choose **Tasks: Run Build Task**. The **Docker: Stop Nuvio Downloader** task runs `docker compose down`.
-
-This workspace task also sets **Ctrl+B** as your personal VS Code shortcut for **Tasks: Run Build Task**. It overrides VS Code's default Ctrl+B sidebar toggle; change or remove that shortcut in Keyboard Shortcuts if you prefer the sidebar behavior.
-
-## Current behavior and safety
-
-- The Movies page reads the last complete Nuvio movie snapshot from SQLite, so page navigation does not wait for Nuvio. A single background checker runs at startup and every `LIBRARY_CHECK_INTERVAL_MINUTES` (default 15, valid 5–1440); **Check Nuvio now** requests an immediate refresh. Failed or incomplete checks retain the prior snapshot. The first complete check establishes a baseline; later additions/removals appear under Changes. Removal from Nuvio never deletes local files or cancels downloads.
-- The web UI uses a dark-only responsive layout. Movies can be selected individually or as a visible group; bulk download queues eligible selections through the existing coordinator, while bulk deletion confirms only registered app-managed files. Nuvio library entries are never deleted.
-- The storage overview shows actual disk use, active-download estimates, and how many remaining saved movies with known sizes fit, considering newest saved movies first, skipping items that do not fit, and preserving `MIN_FREE_SPACE_BYTES`. Expired size estimates remain usable for rough planning but are called out as stale; unknown sizes are excluded. This projection never queues downloads or reserves disk space, and actual source sizes/staging requirements may differ. After a complete cached library snapshot is available, the app performs an initial background estimate pass with at most two source searches at once; it also checks newly saved movies once. It persists safe terminal status separately from the five-minute size estimate, so expiry and restart do not automatically repeat completed checks. Failed checks are retried only when explicitly requested. Individual/selected manual checks remain available. Library-check requests do not search sources. Downloads still re-resolve and authorize a source, independent of estimates.
-- Settings keeps integration secrets write-only and Jellyfin/Home Assistant are configuration-only placeholders. Logs display the existing bounded redacted event data. Sign-out requires confirmation; login retains the HTTPS, antiforgery, rate-limit, and administrator protections.
-- Download is manual. Only AIOStreams results marked cached, associated with a named source, and containing an HTTPS URL are eligible; source names indicating Jellyfin, a local library, or Nuvio are skipped.
-- Downloads run in a hosted worker, enforce a maximum size and storage reserve on staging and destination, validate a video stream with `ffprobe`, and publish through a destination-filesystem partial file without overwriting an existing file.
-- `nuvio.db` and its WAL files store the movie snapshot, check/change history, five-minute source-size summaries, context-scoped initial-check status/size/timestamp, application update preferences, managed-file records, download recovery, bounded application events, and opaque cache generations/fences. The prior settings, registry, queue, event-log, and cache-generation files are imported once when their SQLite import markers are absent, validated, and removed after commit. Credentials, tokens, addon URLs, candidate/stream URLs, and headers are not stored in SQLite. The first library snapshot is not treated as a mass-add event.
-- Relevant credential submissions through Settings first persist a pending cache fence. Library/source cache reads and new source checks stay blocked until the app observes a durable helper acknowledgment with the exact request ID and a resolved outcome; recovery-required and mismatched/missing acknowledgments remain fenced. Nuvio changes invalidate the library and source scopes; AIOStreams changes invalidate source estimates. Another credential submission is rejected while one is pending. This local helper protocol change is not deployed. If integration configuration is edited outside Settings, operators must also change the corresponding nonsecret generation label in `.env` (`NUVIO_LIBRARY_PROFILE_GENERATION` or `AIOSTREAMS_SOURCE_GENERATION`) and restart; labels trigger fresh opaque random scopes and are not cache IDs.
-- Use `SqliteOnlineBackup.CreateAsync` in `NuvioDownloader.Infrastructure.Library.SqliteOnlineBackup` to make a consistent SQLite online backup in a restricted directory; use `RestoreAndValidateAsync` only with a new isolated target to verify restore and integrity. No production restore action or UI is provided. Never copy only `nuvio.db` while the app is running; backup artifacts contain private library metadata and must be protected and kept outside webroot.
-- Settings, cache generations/fences, bounded events, the managed-file registry, and requested-download recovery use SQLite as the authority. This cleanup branch imports the legacy JSON files once when markers are absent, validates data, and removes files only after SQLite commits; it removes continuous dual writes and rollback re-import. The production cutover is not yet complete. Preserve the pre-cutover database backup and do not deploy this branch until the C# updater and single-stage runbook are ready.
-- Delete-local is available only for files in the managed registry; it does not unsave items from Nuvio.
-- The app persists minimal user-requested job/checkpoint metadata and restarts interrupted or maintenance-paused downloads from byte zero after re-resolving an authorized cached source. Signed URLs, credentials, and sensitive headers are not persisted. Managed-file records and download recovery state persist in SQLite.
-- No Nuvio library modifications, automatic deletion, eviction, Jellyfin API request, or Home Assistant API request is performed.
-- Movies, Settings, Logs, Blazor interactive endpoints, and their operations require the env-configured Administrator login. Generic health checks and nonsecret static assets are anonymous. Login and credential entry require HTTPS recognized from the actual connection or exact trusted proxy; direct HTTP and spoofed forwarded headers are rejected.
-
-## Folder structure
-
-```text
-src/
-  NuvioDownloader.Core/           Domain models and integration contracts
-  NuvioDownloader.Application/    Library use cases
-  NuvioDownloader.Infrastructure/ Nuvio, AIOStreams, storage, download worker
-  NuvioDownloader.Web/            Blazor UI and host
-tests/
-  NuvioDownloader.Tests/
+```powershell
+dotnet.exe test NuvioDownloader.slnx --configuration Release
+python.exe tests/test_web_authentication.py
 ```
 
-`MEDIA_ROOT` is intentionally a local test path now. SMB/NFS setup and the Proxmox mount should be handled separately later; the application should receive only the mounted media directory, never Proxmox root credentials.
+See `TODO.md` for remaining product, testing, and operational work. See `AGENTS.md` for durable coding and safety requirements.

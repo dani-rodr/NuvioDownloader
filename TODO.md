@@ -32,7 +32,7 @@
 - [x] Add env-only administrator login credentials and reject login over untrusted HTTP.
 - [x] Require administrator authentication for Movies, Settings, Logs, and interactive endpoints; add logout, expiry revalidation, and local return-path checks.
 - [x] Add exact-IP, one-hop forwarded-header trust for the Cloudflared HTTPS origin; ignore spoofed headers from untrusted peers.
-- [ ] Release B: default automatic updates on only when settings are absent; preserve explicit opt-out and fail closed to off for corrupt, incomplete, or unsupported settings in app and helper.
+- [x] Release B: default automatic updates on only when settings are absent; preserve explicit opt-out and fail closed to off for corrupt, incomplete, or unsupported settings in app and helper.
 - [ ] Set `TRUSTED_PROXY_IPS=192.168.0.134` in the deployment `.env` and verify the HTTPS administrator-login route (Cloudflare Access is optional defense in depth).
 - [x] Add the HTTPS-only write-only integration credential editor and protected, allowlisted credential-to-env helper path; admin credentials remain excluded.
 - [x] Add scheduled/manual image update checks, configurable frequency, idle-only application, and digest-pinned rollback in the LXC helper.
@@ -57,15 +57,15 @@
 - [x] Run `tests/test_web_authentication.py` in this WSL environment through Windows `python.exe` + `dotnet.exe`, with isolated Windows temporary state and explicitly forwarded synthetic environment.
 - [ ] Add synthetic performance measurements and Chrome browser checks; browser, responsive/accessibility, and query performance validation remain incomplete.
 - [x] Add a SQLite online-backup API and test restoring/integrity-checking an isolated backup. A production operator CLI/restore workflow remains out of scope.
-- [ ] Complete the single-stage state cleanup: settings, managed-file registry, download recovery, cache generations/fences, and bounded events now use SQLite with one-time legacy imports; verify production import and restore in one coordinated cutover.
+- [x] Complete the single-stage state cleanup: settings, managed-file registry, download recovery, cache generations/fences, and bounded events use SQLite with one-time validated legacy imports; production cutover and database integrity/schema checks are verified. A restricted online recovery backup was created and verified before cutover.
 
 ## Stable updater and remaining application state migration
 
-- [ ] Complete C# updater parity, install/activate it as the sole image updater and credential-change handler, and remove the Python image-update path during one coordinated manual cutover. Verify the restricted SQLite online recovery backup and updater credential transaction behavior before rollout.
-- [ ] Finish updater safety validation: fixed-digest apply, idle drain, fresh post-restart acknowledgment, and readiness were verified in production on 2026-11-14; rollback and interrupted-transaction recovery still have fake-runner coverage only.
-- [x] Finish the one-stage SQLite cleanup in source: remove continuous mirrors/reimports; retain bounded one-time importers and the external privileged control channel. Production cutover remains pending.
+- [x] Install and activate the C# updater as the sole image updater and credential-change handler; retire the Python image-update path in the coordinated cutover. The restricted SQLite recovery backup was verified before rollout.
+- [ ] Extend updater safety verification: digest-pinned apply, maintenance drain, fresh post-restart zero-work acknowledgment, and readiness have been verified in production; rollback and interrupted-transaction recovery still have automated test coverage only.
+- [x] Complete the one-stage SQLite cleanup in source and production: remove continuous mirrors/reimports; retain bounded one-time importers and the external privileged control channel.
 - [ ] Add import/restore tests and a single coordinated cutover runbook; no multi-version legacy operation is required.
-- [ ] After verified cutover, remove obsolete JSON files, superseded Python image-update code/artifacts, and unused images; retain one restricted recovery bundle.
+- [ ] Review and prune only confirmed-unused container images/updater artifacts after the cutover; preserve the restricted recovery backup and any updater backup required for safe recovery.
 
 ## Proxmox Docker LXC deployment
 
