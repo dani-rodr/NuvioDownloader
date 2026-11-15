@@ -8,4 +8,7 @@ public sealed record ManagedMovieFile(
     long SizeBytes,
     DateTimeOffset DownloadedAt,
     DateTime LastWriteTimeUtc,
-    bool IsPresent = true);
+    bool IsPresent = true,
+    bool IsAutomaticallyManaged = false,
+    DateTimeOffset? NuvioAddedAt = null,
+    int AutoManageMissingPolls = 0);

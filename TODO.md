@@ -56,7 +56,8 @@
 - [x] Add versioned SQLite schema for scoped library snapshots, check runs, changes, safe size summaries, and cache preferences; reject unsupported newer DB schemas.
 - [x] Render cached Nuvio movies and locally managed movies without a remote request on page navigation; keep removed local files accessible.
 - [x] Enforce saved membership from the current complete local snapshot at queue admission and serialize admission against snapshot commits; recovery of already persisted user-requested jobs remains separate.
-- [x] Add startup/15-minute configurable/manual library checking, coalescing, bounded retry backoff, atomic successful snapshots, first-run baseline, and retained add/remove history.
+- [x] Add startup/one-minute-default configurable/manual library checking, coalescing, bounded retry backoff, atomic successful snapshots, first-run baseline, and retained add/remove history.
+- [x] Add the off-by-default Auto-manage control: queue new saves only, cancel removed automatic jobs, delete auto-managed files after two successful absent snapshots, and reclaim space oldest-saved-first without touching manual downloads. Focused tests pass; production deployment requires its separate coordinated maintenance rollout.
 - [x] Persist five-minute source-size summaries and context-scoped initial-check state; scan saved, not-local movies with at most two concurrent source searches, and retry unavailable sources using persisted capped backoff. Add explicit selected-size checks and generation-scoped invalidation. Never persist stream candidates, URLs, credentials, or headers.
 - [ ] Complete migration-security review for unsupported/unknown schema adoption, corruption/read-only behavior, and readiness reporting. The Changes UI/history feature was removed; its persisted legacy table is retained but no longer written.
 - [x] Run `tests/test_web_authentication.py` in this WSL environment through Windows `python.exe` + `dotnet.exe`, with isolated Windows temporary state and explicitly forwarded synthetic environment.
@@ -105,9 +106,9 @@
 - [x] Plan direct Proxmox host-to-LXC bind mounts for this single-node deployment; SMB/NFS is unnecessary.
 - [ ] Verify filesystem permissions, free-space reporting, and atomic publish behavior on the actual mounted SSD.
 
-## Future automatic synchronization
+## Automatic saved-movie management
 
-- [ ] Add periodic reconciliation only after Nuvio removal and token refresh semantics are verified.
-- [ ] Define how first-run newest-first sync interacts with a storage budget and minimum free-space reserve.
-- [ ] Add an explicit eviction policy that only removes registered managed files; do not re-download evicted movies unless policy says eligible.
-- [ ] Ensure partial/failed Nuvio reads never trigger deletions and prevent overlapping reconciliation jobs.
+- [x] Add opt-in polling reconciliation for movies saved after Auto-manage is enabled; failed/incomplete snapshots fail closed, unsaves require two successful snapshots, and profile changes rebaseline.
+- [x] Restrict unsave deletion and oldest-first storage eviction to app-registered automatic downloads; preserve manual files and suppress re-download of still-saved evicted or known-unavailable movies.
+- [x] Persist ownership, removal confirmations, no-backfill recovery state, and profile-scoped suppression; cover the behavior with focused worker, storage, and download tests.
+- [ ] Observe normal Nuvio polling/removal and token refresh behavior in production before considering any expansion beyond this explicitly opt-in feature.

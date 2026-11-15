@@ -177,7 +177,11 @@ public sealed class SqliteManagedMovieRegistry(IDbContextFactory<LibraryDbContex
                 || movie.FileName is "." or ".." || movie.FileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
                 || movie.FileName.Contains(Path.DirectorySeparatorChar) || movie.FileName.Contains(Path.AltDirectorySeparatorChar)
                 || string.IsNullOrWhiteSpace(movie.FullPath) || movie.FullPath.Length > 4096 || movie.SizeBytes < 0
-                || movie.DownloadedAt.Offset != TimeSpan.Zero)
+                || movie.DownloadedAt.Offset != TimeSpan.Zero
+                || movie.AutoManageMissingPolls is < 0 or > 2
+                || (movie.IsAutomaticallyManaged && movie.NuvioAddedAt is null)
+                || (!movie.IsAutomaticallyManaged && (movie.NuvioAddedAt is not null || movie.AutoManageMissingPolls != 0))
+                || (movie.NuvioAddedAt is { Offset: var offset } && offset != TimeSpan.Zero))
                 throw new InvalidDataException("The managed-file registry contains an invalid entry.");
 
             string fullPath;
@@ -203,7 +207,10 @@ public sealed class SqliteManagedMovieRegistry(IDbContextFactory<LibraryDbContex
         SizeBytes = movie.SizeBytes,
         DownloadedAt = movie.DownloadedAt,
         LastWriteTimeUtc = DateTime.SpecifyKind(movie.LastWriteTimeUtc, DateTimeKind.Utc),
-        SortOrder = index
+        SortOrder = index,
+        IsAutomaticallyManaged = movie.IsAutomaticallyManaged,
+        NuvioAddedAt = movie.NuvioAddedAt,
+        AutoManageMissingPolls = Math.Clamp(movie.AutoManageMissingPolls, 0, 2)
     };
 
     private static ManagedMovieFile ToMovie(ManagedMovieRegistryRow row) => new(
@@ -213,7 +220,10 @@ public sealed class SqliteManagedMovieRegistry(IDbContextFactory<LibraryDbContex
         row.FullPath,
         row.SizeBytes,
         row.DownloadedAt,
-        DateTime.SpecifyKind(row.LastWriteTimeUtc, DateTimeKind.Utc));
+        DateTime.SpecifyKind(row.LastWriteTimeUtc, DateTimeKind.Utc),
+        IsAutomaticallyManaged: row.IsAutomaticallyManaged,
+        NuvioAddedAt: row.NuvioAddedAt,
+        AutoManageMissingPolls: row.AutoManageMissingPolls);
 
     private sealed record ProjectionRead(bool Exists, bool Invalid, byte[]? Bytes, List<ManagedMovieFile>? Records);
 }

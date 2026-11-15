@@ -36,7 +36,7 @@
             <div class="mb-3" style="max-width: 26rem">
                 <label class="form-label" for="library-check-interval">Background check interval (5–1440 minutes)</label>
                 <div class="d-flex gap-2">
-                    <input id="library-check-interval" class="form-control" type="number" min="5" max="1440" @bind="_libraryCheckInterval" disabled="@_libraryCheckSaving" />
+                    <input id="library-check-interval" class="form-control" type="number" min="1" max="1440" @bind="_libraryCheckInterval" disabled="@_libraryCheckSaving" />
                     <button class="btn btn-outline-primary text-nowrap" @onclick="SaveLibraryCheckIntervalAsync" disabled="@_libraryCheckSaving">Save interval</button>
                 </div>
             </div>
@@ -241,7 +241,7 @@
     private string? _statusMessage;
     private string? _credentialMessage;
     private bool _savingCredentials;
-    private int _libraryCheckInterval = 15;
+    private int _libraryCheckInterval = 1;
     private bool _libraryCheckSaving;
     private string? _libraryCheckMessage;
     private string? _nuvioEmail;
@@ -403,7 +403,7 @@
         }
         catch (ArgumentOutOfRangeException)
         {
-            _libraryCheckMessage = "Choose an interval between 5 and 1440 minutes.";
+            _libraryCheckMessage = "Choose an interval between 1 and 1440 minutes.";
         }
         catch
         {
@@ -429,7 +429,7 @@
         _statusMessage = null;
         try
         {
-            _settings = new NuvioDownloader.Core.Settings.ApplicationSettings(1, _automaticUpdatesEnabled, _updateFrequency);
+            _settings = _settings with { AutomaticUpdatesEnabled = _automaticUpdatesEnabled, UpdateFrequency = _updateFrequency };
             await SettingsStore.SaveAsync(_settings);
             _statusMessage = "Update preferences saved.";
             _settingsCorrupt = false;

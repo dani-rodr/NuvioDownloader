@@ -55,6 +55,23 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
         }
     }
 
+    public async Task SetAutoManageMissingPollsAsync(string contentId, int missingPolls, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(contentId) || missingPolls is < 0 or > 2)
+            throw new ArgumentOutOfRangeException(nameof(missingPolls));
+        EnsureStorageAvailable();
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var files = await ReadRegistryAsync(cancellationToken);
+            var index = files.FindIndex(file => file.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase));
+            if (index < 0 || !files[index].IsAutomaticallyManaged) return;
+            files[index] = files[index] with { AutoManageMissingPolls = missingPolls };
+            await WriteRegistryAsync(files, cancellationToken);
+        }
+        finally { _gate.Release(); }
+    }
+
     public Task<MediaFileAvailability> GetMediaFileAvailabilityAsync(string relativePath, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -88,7 +105,17 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
         DownloadCandidate candidate,
         string stagingPath,
         long sizeBytes,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await PublishCoreAsync(movie, candidate, stagingPath, sizeBytes, automaticallyManaged: false, cancellationToken);
+
+    public async Task<ManagedMovieFile> PublishAutomaticallyAsync(
+        SavedMovie movie, DownloadCandidate candidate, string stagingPath, long sizeBytes,
+        CancellationToken cancellationToken = default) =>
+        await PublishCoreAsync(movie, candidate, stagingPath, sizeBytes, automaticallyManaged: true, cancellationToken);
+
+    private async Task<ManagedMovieFile> PublishCoreAsync(
+        SavedMovie movie, DownloadCandidate candidate, string stagingPath, long sizeBytes,
+        bool automaticallyManaged, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -159,7 +186,8 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
                     destination,
                     sizeBytes,
                     DateTimeOffset.UtcNow,
-                    File.GetLastWriteTimeUtc(destination));
+                    File.GetLastWriteTimeUtc(destination), IsAutomaticallyManaged: automaticallyManaged,
+                    NuvioAddedAt: automaticallyManaged ? movie.AddedAt : null);
                 registry.Add(record);
                 try
                 {

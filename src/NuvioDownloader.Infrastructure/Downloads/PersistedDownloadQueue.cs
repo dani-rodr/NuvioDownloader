@@ -39,7 +39,7 @@ internal sealed class PersistedDownloadQueue
         }
     }
 
-    public async Task AddAsync(SavedMovie movie, CancellationToken cancellationToken)
+    public async Task AddAsync(SavedMovie movie, bool automaticallyManaged, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -54,7 +54,7 @@ internal sealed class PersistedDownloadQueue
                 throw new InvalidOperationException("The download queue is full.");
             }
 
-            jobs.Add(new PersistedJob(movie.Id, movie.ContentId, movie.Title, movie.ReleaseInfo, movie.AddedAt, null, 0, false));
+            jobs.Add(new PersistedJob(movie.Id, movie.ContentId, movie.Title, movie.ReleaseInfo, movie.AddedAt, null, 0, false, automaticallyManaged));
             await WriteCoreAsync(jobs, cancellationToken);
         }
         finally
@@ -167,7 +167,7 @@ internal sealed class PersistedDownloadQueue
         }
 
         var jobs = rows.Select(row => new PersistedJob(row.MovieId, row.ContentId, row.Title, row.ReleaseInfo,
-            row.AddedAt, row.StagingFileName, row.BytesReceived, row.Cancelled)).ToList();
+            row.AddedAt, row.StagingFileName, row.BytesReceived, row.Cancelled, row.AutomaticallyManaged)).ToList();
         if (marker.ImportedRecords != jobs.Count || jobs.Count > MaximumJobs || jobs.Any(job => !IsValid(job))
             || jobs.Select(job => job.ContentId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != jobs.Count)
             throw new InvalidDataException("The SQLite download recovery state is invalid; refusing to requeue work.");
@@ -259,7 +259,8 @@ internal sealed class PersistedDownloadQueue
         new SavedMovie(job.Id, job.ContentId, job.Title, job.ReleaseInfo, job.AddedAt, null, null),
         job.StagingFileName,
         job.BytesReceived,
-        job.Cancelled);
+        job.Cancelled,
+        job.AutomaticallyManaged);
 
     private async Task SyncSqliteAsync(IReadOnlyList<PersistedJob> jobs, CancellationToken cancellationToken)
     {
@@ -284,6 +285,7 @@ internal sealed class PersistedDownloadQueue
                 row.StagingFileName = job.StagingFileName;
                 row.BytesReceived = job.BytesReceived;
                 row.Cancelled = job.Cancelled;
+                row.AutomaticallyManaged = job.AutomaticallyManaged;
             }
             else
             {
@@ -296,7 +298,8 @@ internal sealed class PersistedDownloadQueue
                     AddedAt = job.AddedAt,
                     StagingFileName = job.StagingFileName,
                     BytesReceived = job.BytesReceived,
-                    Cancelled = job.Cancelled
+                    Cancelled = job.Cancelled,
+                    AutomaticallyManaged = job.AutomaticallyManaged
                 });
             }
         }
@@ -343,7 +346,7 @@ internal sealed class PersistedDownloadQueue
         && value.EndsWith(".partial", StringComparison.Ordinal)
         && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.');
 
-    internal sealed record PendingDownload(SavedMovie Movie, string? StagingFileName, long BytesReceived, bool Cancelled);
+    internal sealed record PendingDownload(SavedMovie Movie, string? StagingFileName, long BytesReceived, bool Cancelled, bool AutomaticallyManaged);
     private sealed record PersistedState(int SchemaVersion, List<PersistedJob> Jobs);
-    private sealed record PersistedJob(string Id, string ContentId, string Title, string ReleaseInfo, DateTimeOffset AddedAt, string? StagingFileName, long BytesReceived, bool Cancelled = false);
+    private sealed record PersistedJob(string Id, string ContentId, string Title, string ReleaseInfo, DateTimeOffset AddedAt, string? StagingFileName, long BytesReceived, bool Cancelled = false, bool AutomaticallyManaged = false);
 }

@@ -54,10 +54,10 @@ public static class DependencyInjection
             options.RequireStorageMarkers = ParseOptionalBool(configuration["REQUIRE_MEDIA_STORAGE_MARKERS"], "REQUIRE_MEDIA_STORAGE_MARKERS") ?? false;
             options.StorageId = configuration["MEDIA_STORAGE_ID"] ?? string.Empty;
         });
-        var libraryCheckMinutes = ParseLong(configuration["LIBRARY_CHECK_INTERVAL_MINUTES"], "LIBRARY_CHECK_INTERVAL_MINUTES", 15);
-        if (libraryCheckMinutes is < 5 or > 1440)
+        var libraryCheckMinutes = ParseLong(configuration["LIBRARY_CHECK_INTERVAL_MINUTES"], "LIBRARY_CHECK_INTERVAL_MINUTES", 1);
+        if (libraryCheckMinutes is < 1 or > 1440)
         {
-            throw new InvalidOperationException("LIBRARY_CHECK_INTERVAL_MINUTES must be between 5 and 1440.");
+            throw new InvalidOperationException("LIBRARY_CHECK_INTERVAL_MINUTES must be between 1 and 1440.");
         }
         services.Configure<LibraryCheckOptions>(options => options.IntervalMinutes = (int)libraryCheckMinutes);
         var profileGeneration = configuration["NUVIO_LIBRARY_PROFILE_GENERATION"] ?? "default";
@@ -128,6 +128,7 @@ public static class DependencyInjection
         }.ToString();
         services.AddDbContextFactory<LibraryDbContext>(options => options.UseSqlite(connectionString, sqlite => sqlite.CommandTimeout(10)));
         services.AddSingleton<ILibrarySnapshotStore, SqliteLibrarySnapshotStore>();
+        services.AddSingleton<IAutoManageSuppressionStore, SqliteAutoManageSuppressionStore>();
         services.AddSingleton<NuvioDownloader.Core.Jellyfin.IJellyfinLibrary, JellyfinLibraryClient>();
         services.AddSingleton<ISourceSizeEstimateStore, SqliteSourceSizeEstimateStore>();
         services.AddSingleton<ILibraryCheckPreferencesStore, SqliteLibraryCheckPreferencesStore>();
@@ -137,6 +138,7 @@ public static class DependencyInjection
         services.AddHostedService<CredentialCacheAcknowledgmentWorker>();
         services.AddHostedService<JellyfinSyncWorker>();
         services.AddHostedService<LibraryCheckWorker>();
+        services.AddHostedService<AutoManageSavedMoviesWorker>();
         services.AddSingleton<InitialSourceEstimateScanner>();
         services.AddHostedService<InitialSourceEstimateWorker>();
         services.AddSingleton<DownloadCoordinator>();

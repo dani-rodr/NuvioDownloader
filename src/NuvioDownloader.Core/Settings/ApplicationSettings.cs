@@ -11,7 +11,10 @@ public enum UpdateCheckFrequency
 public sealed record ApplicationSettings(
     int SchemaVersion = 1,
     bool AutomaticUpdatesEnabled = true,
-    UpdateCheckFrequency UpdateFrequency = UpdateCheckFrequency.FifteenMinutes);
+    UpdateCheckFrequency UpdateFrequency = UpdateCheckFrequency.FifteenMinutes,
+    bool AutoManageSavedMovies = false,
+    DateTimeOffset? AutoManageEnabledAt = null,
+    string? AutoManageProfileGeneration = null);
 
 public sealed record ApplicationSettingsReadResult(ApplicationSettings Settings, bool IsCorrupt, bool IsMissing = false);
 

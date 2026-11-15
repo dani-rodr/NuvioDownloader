@@ -10,7 +10,7 @@
         <div>
             <p class="eyebrow">NUVIO LIBRARY</p>
             <h1>Movies</h1>
-            <p class="muted">Download a saved movie to this machine. Downloads are never started automatically.</p>
+            <p class="muted">Download saved movies manually, or turn on Auto-manage for new saves and locally managed files.</p>
         </div>
         <div class="sync-actions">
         @if (_syncingJellyfin)
@@ -34,6 +34,10 @@
         <button class="btn btn-outline-primary refresh-button" @onclick="SyncJellyfinAsync" disabled="@_syncingJellyfin">
             @if (_syncingJellyfin) { <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span><span>Working…</span> }
             else { <span>Sync Jellyfin</span> }
+        </button>
+        <button class="btn @(_autoManageEnabled ? "btn-success" : "btn-outline-secondary") refresh-button"
+                @onclick="ToggleAutoManageAsync" disabled="@_autoManageBusy">
+            @(_autoManageBusy ? "Saving…" : $"Auto-manage: {(_autoManageEnabled ? "On" : "Off")}")
         </button>
         </div>
     </header>
@@ -323,10 +327,12 @@
 
 @code {
     [Inject] private MovieLibraryService Library { get; set; } = default!;
+    [Inject] private ILibrarySnapshotStore LibrarySnapshots { get; set; } = default!;
     [Inject] private IManagedMovieStorage Storage { get; set; } = default!;
     [Inject] private IDownloadCoordinator Downloads { get; set; } = default!;
     [Inject] private IJellyfinLibrary Jellyfin { get; set; } = default!;
     [Inject] private IMovieSourcePreviewService SourcePreviews { get; set; } = default!;
+    [Inject] private NuvioDownloader.Core.Settings.IApplicationSettingsStore ApplicationSettings { get; set; } = default!;
     [Inject] private ISourceSizeEstimateStore SizeEstimates { get; set; } = default!;
     [Inject] private Microsoft.Extensions.Options.IOptions<NuvioDownloader.Infrastructure.Configuration.MediaOptions> MediaOptions { get; set; } = default!;
     [Inject] private IJSRuntime JavaScript { get; set; } = default!;
@@ -337,6 +343,8 @@
     private bool _loading;
     private bool _checking;
     private bool _syncingJellyfin;
+    private bool _autoManageEnabled;
+    private bool _autoManageBusy;
     private string _jellyfinSyncMessage = "Scanning Jellyfin library…";
     private int _movieView;
     private bool _sizeBatchRunning;
@@ -475,8 +483,56 @@
 
     protected override async Task OnInitializedAsync()
     {
+        try
+        {
+            var settings = await ApplicationSettings.ReadAsync(_lifetime.Token);
+            _autoManageEnabled = !settings.IsCorrupt && settings.Settings.AutoManageSavedMovies;
+        }
+        catch { _autoManageEnabled = false; }
         await RefreshAsync();
         _ = PollJobsAsync(_lifetime.Token);
+    }
+
+    private async Task ToggleAutoManageAsync()
+    {
+        var enable = !_autoManageEnabled;
+        if (enable)
+        {
+            if (_libraryStatus?.HasSuccessfulSnapshot != true)
+            {
+                _batchMessage = "Auto-manage can only be enabled after a complete Nuvio snapshot is available, so existing saved movies remain a baseline.";
+                return;
+            }
+            bool confirmed;
+            try
+            {
+                confirmed = await JavaScript.InvokeAsync<bool>("confirm",
+                    "Enable Auto-manage? Nuvio will be checked first to establish a baseline; existing saves will not be queued. The app will delete automatically downloaded movies after two successful checks confirm they were unsaved, and may remove the oldest automatically downloaded movies when storage is needed. Manually downloaded and unregistered files are not eligible.");
+            }
+            catch (JSException) { _batchMessage = "Confirmation is unavailable; Auto-manage remains off."; return; }
+            if (!confirmed) return;
+        }
+
+        _autoManageBusy = true;
+        try
+        {
+            if (enable)
+            {
+                _batchMessage = "Checking Nuvio to establish the Auto-manage baseline…";
+                var check = await LibrarySnapshots.RunCheckAsync("manual", _lifetime.Token);
+                _libraryStatus = check;
+                if (!check.HasSuccessfulSnapshot || check.SafeError is not null)
+                    throw new InvalidOperationException("A complete Nuvio check is required before Auto-manage can be enabled.");
+            }
+            var current = await ApplicationSettings.ReadAsync(_lifetime.Token);
+            if (current.IsCorrupt) throw new InvalidOperationException("Settings are invalid; automatic management remains disabled.");
+            var next = current.Settings with { AutoManageSavedMovies = enable };
+            await ApplicationSettings.SaveAsync(next, _lifetime.Token);
+            _autoManageEnabled = enable;
+            _batchMessage = enable ? "Auto-manage enabled. Existing saved movies were kept as the baseline." : "Auto-manage disabled; automatic downloads are cancelled and automatic deletion is paused.";
+        }
+        catch (Exception exception) { _batchMessage = SafeMessage(exception); }
+        finally { _autoManageBusy = false; }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)

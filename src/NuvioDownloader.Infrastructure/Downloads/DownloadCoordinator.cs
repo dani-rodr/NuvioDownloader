@@ -23,7 +23,8 @@ public sealed class DownloadCoordinator(
     IMaintenanceGate maintenanceGate,
     ILibrarySnapshotStore librarySnapshots,
     IDbContextFactory<LibraryDbContext> databaseContexts,
-    IJellyfinLibrary? jellyfin = null) : BackgroundService, IDownloadCoordinator
+    IJellyfinLibrary? jellyfin = null,
+    IAutoManageSuppressionStore? autoManageSuppressions = null) : BackgroundService, IDownloadCoordinator
 {
     private const long ProgressUpdateIntervalBytes = 2 * 1024 * 1024;
     private readonly Channel<QueuedDownload> _queue = Channel.CreateBounded<QueuedDownload>(new BoundedChannelOptions(20)
@@ -34,14 +35,18 @@ public sealed class DownloadCoordinator(
     });
     private readonly ConcurrentDictionary<string, DownloadJobSnapshot> _jobs = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _cancellations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _automaticDownloads = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentQueue<QueuedDownload> _pausedDownloads = new();
     private readonly PersistedDownloadQueue _pendingQueue = new(mediaOptions.Value.StateRoot, databaseContexts);
     private readonly TaskCompletionSource _recoveryReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public Task QueueAsync(SavedMovie movie, CancellationToken cancellationToken = default) =>
-        EnqueueAsync(movie, cancellationToken);
+        EnqueueAsync(movie, automaticallyManaged: false, cancellationToken);
 
-    private async Task EnqueueAsync(SavedMovie movie, CancellationToken cancellationToken)
+    public Task QueueAutomaticallyAsync(SavedMovie movie, CancellationToken cancellationToken = default) =>
+        EnqueueAsync(movie, automaticallyManaged: true, cancellationToken);
+
+    private async Task EnqueueAsync(SavedMovie movie, bool automaticallyManaged, CancellationToken cancellationToken)
     {
         await _recoveryReady.Task.WaitAsync(cancellationToken);
         using var operation = maintenanceGate.EnterOperation("download queue admission");
@@ -67,11 +72,11 @@ public sealed class DownloadCoordinator(
                             throw new InvalidOperationException("This movie is already available in Jellyfin.");
                     }
                 }
-                await EnqueueCurrentSavedMovieAsync(movie, admissionToken);
+                await EnqueueCurrentSavedMovieAsync(movie, automaticallyManaged, admissionToken);
             }, cancellationToken);
     }
 
-    private async Task EnqueueCurrentSavedMovieAsync(SavedMovie movie, CancellationToken cancellationToken)
+    private async Task EnqueueCurrentSavedMovieAsync(SavedMovie movie, bool automaticallyManaged, CancellationToken cancellationToken)
     {
         CancellationTokenSource? cancellation = null;
         var persisted = false;
@@ -89,10 +94,11 @@ public sealed class DownloadCoordinator(
                 throw new InvalidOperationException("A download for this movie is already in progress.");
             }
 
-            await _pendingQueue.AddAsync(movie, cancellationToken);
+            await _pendingQueue.AddAsync(movie, automaticallyManaged, cancellationToken);
             persisted = true;
             SetJob(movie, DownloadStatus.Queued, 0, null, null);
-            await _queue.Writer.WriteAsync(new QueuedDownload(movie, cancellation), cancellationToken);
+            if (automaticallyManaged) _automaticDownloads.TryAdd(movie.ContentId, 0);
+            await _queue.Writer.WriteAsync(new QueuedDownload(movie, cancellation, automaticallyManaged), cancellationToken);
         }
         catch
         {
@@ -146,6 +152,21 @@ public sealed class DownloadCoordinator(
             {
                 // The job finished while cancellation was requested.
             }
+        }
+    }
+
+    public async Task CancelAutomaticallyAsync(string contentId, CancellationToken cancellationToken = default)
+    {
+        if (!_automaticDownloads.TryRemove(contentId, out _)) return;
+        try { await CancelAsync(contentId, cancellationToken); }
+        catch (MaintenanceInProgressException)
+        {
+            _automaticDownloads.TryAdd(contentId, 0);
+        }
+        catch
+        {
+            _automaticDownloads.TryAdd(contentId, 0);
+            throw;
         }
     }
 
@@ -278,7 +299,8 @@ public sealed class DownloadCoordinator(
             }
             SetJob(item.Movie, DownloadStatus.Queued, 0, null,
                 item.BytesReceived > 0 ? "Restarting the requested download from byte zero after interruption." : null);
-            await _queue.Writer.WriteAsync(new QueuedDownload(item.Movie, cancellation), cancellationToken);
+            if (item.AutomaticallyManaged) _automaticDownloads.TryAdd(item.Movie.ContentId, 0);
+            await _queue.Writer.WriteAsync(new QueuedDownload(item.Movie, cancellation, item.AutomaticallyManaged), cancellationToken);
         }
     }
 
@@ -326,6 +348,7 @@ public sealed class DownloadCoordinator(
         SetJob(queued.Movie, DownloadStatus.Cancelled, 0, null, "Download cancelled.");
         await _pendingQueue.RemoveAsync(queued.Movie.ContentId, CancellationToken.None);
         _cancellations.TryRemove(queued.Movie.ContentId, out _);
+        _automaticDownloads.TryRemove(queued.Movie.ContentId, out _);
         queued.Cancellation.Dispose();
     }
 
@@ -342,6 +365,18 @@ public sealed class DownloadCoordinator(
         try
         {
             token.ThrowIfCancellationRequested();
+            if (queued.AutomaticallyManaged)
+            {
+                try
+                {
+                    await librarySnapshots.AdmitSavedMovieAsync(movie.ContentId, _ => Task.CompletedTask, token);
+                }
+                catch (InvalidOperationException)
+                {
+                    SetJob(movie, DownloadStatus.Cancelled, 0, null, "Automatic download stopped because the movie is no longer in the current saved Nuvio snapshot.");
+                    return false;
+                }
+            }
             var previousCheckpoint = (await _pendingQueue.ReadAsync(token))
                 .FirstOrDefault(item => string.Equals(item.Movie.ContentId, movie.ContentId, StringComparison.OrdinalIgnoreCase));
             if (previousCheckpoint is not null)
@@ -363,6 +398,8 @@ public sealed class DownloadCoordinator(
                 }
                 else
                 {
+                    if (queued.AutomaticallyManaged && autoManageSuppressions is not null)
+                        await autoManageSuppressions.SuppressAsync(movie.ContentId, "NoSources", token);
                     SetJob(movie, DownloadStatus.NoSources, 0, null, "AIOStreams returned no cached download sources.");
                 }
                 return false;
@@ -378,7 +415,8 @@ public sealed class DownloadCoordinator(
 
             var snapshot = await storage.GetSnapshotAsync(token);
             var estimatedBytes = candidate.SizeBytes ?? 0;
-            if (estimatedBytes > 0 && snapshot.StagingAvailableBytes - estimatedBytes < mediaOptions.Value.MinimumFreeSpaceBytes)
+            if (!queued.AutomaticallyManaged && estimatedBytes > 0
+                && snapshot.StagingAvailableBytes - estimatedBytes < mediaOptions.Value.MinimumFreeSpaceBytes)
             {
                 SetJob(movie, DownloadStatus.Failed, 0, estimatedBytes, "Insufficient staging space while preserving the configured reserve.");
                 return false;
@@ -386,7 +424,7 @@ public sealed class DownloadCoordinator(
 
             stagingPath = storage.CreateStagingPath(movie.ContentId);
             await _pendingQueue.RecordCheckpointAsync(movie.ContentId, Path.GetFileName(stagingPath), 0, token);
-            await DownloadCandidateAsync(movie, candidate, stagingPath, async received =>
+            await DownloadCandidateAsync(movie, candidate, stagingPath, queued.AutomaticallyManaged, async received =>
                 await _pendingQueue.RecordCheckpointAsync(movie.ContentId, Path.GetFileName(stagingPath), received, token), token);
         }
         catch (OperationCanceledException) when (queued.Cancellation.IsCancellationRequested)
@@ -437,6 +475,7 @@ public sealed class DownloadCoordinator(
             {
                 await _pendingQueue.RemoveAsync(movie.ContentId, CancellationToken.None);
                 _cancellations.TryRemove(movie.ContentId, out _);
+                _automaticDownloads.TryRemove(movie.ContentId, out _);
                 queued.Cancellation.Dispose();
             }
 
@@ -454,6 +493,7 @@ public sealed class DownloadCoordinator(
         SavedMovie movie,
         DownloadCandidate candidate,
         string stagingPath,
+        bool automaticallyManaged,
         Func<long, Task> checkpointProgressAsync,
         CancellationToken cancellationToken)
     {
@@ -470,7 +510,11 @@ public sealed class DownloadCoordinator(
         {
             throw new IOException("The response has invalid or unsupported size information.");
         }
-
+        if (automaticallyManaged && responseLength is > 0)
+        {
+            await MakeAutomaticStorageSpaceAsync(responseLength.Value, cancellationToken);
+            snapshot = await storage.GetSnapshotAsync(cancellationToken);
+        }
         if (totalBytes > 0 && snapshot.StagingAvailableBytes - totalBytes < mediaOptions.Value.MinimumFreeSpaceBytes)
         {
             throw new IOException("Insufficient staging space while preserving the configured reserve.");
@@ -533,7 +577,9 @@ public sealed class DownloadCoordinator(
 
         SetJob(movie, DownloadStatus.Validating, received, totalBytes, null);
         await videoFileValidator.ValidateAsync(stagingPath, cancellationToken);
-        var published = await storage.PublishAsync(movie, candidate, stagingPath, received, cancellationToken);
+        var published = automaticallyManaged
+            ? await storage.PublishAutomaticallyAsync(movie, candidate, stagingPath, received, cancellationToken)
+            : await storage.PublishAsync(movie, candidate, stagingPath, received, cancellationToken);
         SetJob(movie, DownloadStatus.Completed, received, totalBytes ?? received, null);
         await eventLog.WriteAsync("Information", "download.published", "Download validated and published to managed storage.", movie.ContentId, movie.Title);
         if (jellyfin is not null)
@@ -544,7 +590,48 @@ public sealed class DownloadCoordinator(
         }
     }
 
-    private sealed record QueuedDownload(SavedMovie Movie, CancellationTokenSource Cancellation);
+    private async Task MakeAutomaticStorageSpaceAsync(long requiredBytes, CancellationToken cancellationToken)
+    {
+        var snapshot = await storage.GetSnapshotAsync(cancellationToken);
+        var reserve = mediaOptions.Value.MinimumFreeSpaceBytes;
+        var mediaRequiredBytes = requiredBytes + (snapshot.StagingSharesMediaFilesystem ? requiredBytes : 0) + reserve;
+        var stageDeficit = Math.Max(0, mediaRequiredBytes - snapshot.StagingAvailableBytes);
+        if (stageDeficit > 0 && !snapshot.StagingSharesMediaFilesystem)
+            throw new IOException("Insufficient staging space; automatic eviction cannot reclaim the separate staging filesystem.");
+        var mediaDeficit = snapshot.StagingSharesMediaFilesystem ? stageDeficit : Math.Max(0, requiredBytes + reserve - snapshot.AvailableBytes);
+        if (mediaDeficit <= 0) return;
+
+        var eligible = (await storage.GetManagedMoviesAsync(cancellationToken))
+            .Where(movie => movie.IsPresent && movie.IsAutomaticallyManaged && movie.NuvioAddedAt is not null)
+            .OrderBy(movie => movie.NuvioAddedAt)
+            .ToArray();
+        if (eligible.Sum(movie => movie.SizeBytes) < mediaDeficit)
+            throw new IOException("Not enough automatically managed movie storage can be reclaimed safely.");
+
+        foreach (var movie in eligible)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (autoManageSuppressions is not null)
+                await autoManageSuppressions.SuppressAsync(movie.ContentId, "Evicted", cancellationToken);
+            await storage.DeleteManagedMovieAsync(movie.ContentId, cancellationToken);
+            snapshot = await storage.GetSnapshotAsync(cancellationToken);
+            if (snapshot.StagingSharesMediaFilesystem
+                ? snapshot.StagingAvailableBytes >= mediaRequiredBytes
+                : snapshot.AvailableBytes >= requiredBytes + reserve)
+            {
+                if (jellyfin is not null)
+                {
+                    try { await jellyfin.SyncAsync(cancellationToken); }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                    catch { /* Local eviction remains authoritative if the Jellyfin refresh fails. */ }
+                }
+                return;
+            }
+        }
+        throw new IOException("Automatic eviction did not restore the required free-space reserve.");
+    }
+
+    private sealed record QueuedDownload(SavedMovie Movie, CancellationTokenSource Cancellation, bool AutomaticallyManaged);
 
     private void SetJob(SavedMovie movie, DownloadStatus status, long received, long? total, string? error)
     {

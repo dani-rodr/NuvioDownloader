@@ -9,6 +9,7 @@ namespace NuvioDownloader.Web.Api;
 public sealed class SettingsController(
     IApplicationSettingsStore settings,
     ILibraryCheckPreferencesStore libraryChecks,
+    ILibrarySnapshotStore librarySnapshots,
     IUpdateControlClient updates,
     IIntegrationCredentialClient credentials,
     IJellyfinConfigurationStore jellyfinConfiguration,
@@ -39,8 +40,25 @@ public sealed class SettingsController(
         if (input.SchemaVersion != 1 || !Enum.IsDefined(input.UpdateFrequency)) return BadRequest();
         var current = await settings.ReadAsync(ct);
         if (current.IsCorrupt) return Conflict(new ProblemDetails { Status = 409, Title = "Saved update settings are corrupt; repair is required." });
-        await settings.SaveAsync(input, ct);
-        return Ok(input);
+        var saved = input with { AutoManageSavedMovies = current.Settings.AutoManageSavedMovies };
+        await settings.SaveAsync(saved, ct);
+        return Ok(saved);
+    }
+
+    [HttpPut("auto-manage")]
+    public async Task<IActionResult> SaveAutoManage([FromBody] AutoManageInput input, CancellationToken ct)
+    {
+        var current = await settings.ReadAsync(ct);
+        if (current.IsCorrupt) return Conflict(new ProblemDetails { Status = 409, Title = "Saved settings are corrupt; repair is required." });
+        if (input.Enabled)
+        {
+            var check = await librarySnapshots.RunCheckAsync("manual", ct);
+            if (!check.HasSuccessfulSnapshot || check.SafeError is not null)
+                return Conflict(new ProblemDetails { Status = 409, Title = "Auto-manage requires a successful Nuvio check to establish its no-backfill baseline." });
+        }
+        var updated = current.Settings with { AutoManageSavedMovies = input.Enabled };
+        await settings.SaveAsync(updated, ct);
+        return Ok(new { enabled = updated.AutoManageSavedMovies });
     }
 
     [HttpPut("integrations")]
@@ -55,5 +73,6 @@ public sealed class SettingsController(
 
     private bool Configured(string key) => !string.IsNullOrWhiteSpace(configuration[key]);
     public sealed record LibrarySettingsInput(int CheckIntervalMinutes);
+    public sealed record AutoManageInput(bool Enabled);
     public sealed record CredentialBatch(IReadOnlyDictionary<string, string> Changes, IReadOnlyList<string> Clear);
 }

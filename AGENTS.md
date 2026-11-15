@@ -3,7 +3,7 @@
 ## Project scope
 
 - This is a .NET 11 Blazor Web App for manually managing saved **movies only** from Nuvio. Nuvio remains the user's preferred library/client experience.
-- Downloads are explicitly user-triggered from authorized cached AIOStreams candidates. Local deletion is limited to files recorded in this app's managed-file registry.
+- Downloads are explicitly user-triggered from authorized cached AIOStreams candidates unless the administrator enables the opt-in Auto-manage feature. Auto-manage may act only on movies saved after enablement, and auto-deletion/eviction may affect only files marked automatic in this app's managed-file registry.
 - Do not add TV/series support, unattended downloads, automatic eviction/reconciliation, Jellyfin API calls, or Home Assistant API calls unless the user explicitly requests that scope.
 - Keep integrations behind interfaces and preserve the Core/Application/Infrastructure/Web boundaries. The web app and privileged C# updater are separate processes; never give the web container root or Docker socket access.
 

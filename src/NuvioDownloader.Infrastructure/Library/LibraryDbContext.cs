@@ -32,6 +32,7 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
     internal DbSet<JellyfinConfigurationRow> JellyfinConfiguration => Set<JellyfinConfigurationRow>();
     internal DbSet<JellyfinConfigurationStateRow> JellyfinConfigurationState => Set<JellyfinConfigurationStateRow>();
     internal DbSet<JellyfinLocalDeletionRow> JellyfinLocalDeletions => Set<JellyfinLocalDeletionRow>();
+    internal DbSet<AutoManageSuppressionRow> AutoManageSuppressions => Set<AutoManageSuppressionRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -115,6 +116,9 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.HasKey(row => row.Id);
             entity.Property(row => row.Id).ValueGeneratedNever();
             entity.Property(row => row.UpdateFrequency).HasMaxLength(32).IsRequired();
+            entity.Property(row => row.AutoManageSavedMovies).IsRequired();
+            entity.Property(row => row.AutoManageEnabledAt).HasConversion(NullableUtcTicksConverter);
+            entity.Property(row => row.AutoManageProfileGeneration).HasMaxLength(128);
         });
         modelBuilder.Entity<ManagedMovieRegistryRow>(entity =>
         {
@@ -127,6 +131,9 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.Property(row => row.DownloadedAt).HasConversion(UtcTicksConverter);
             entity.Property(row => row.LastWriteTimeUtc).HasConversion(UtcDateTimeTicksConverter);
             entity.Property(row => row.SortOrder).IsRequired();
+            entity.Property(row => row.IsAutomaticallyManaged).IsRequired();
+            entity.Property(row => row.NuvioAddedAt).HasConversion(NullableUtcTicksConverter);
+            entity.Property(row => row.AutoManageMissingPolls).IsRequired();
             entity.HasIndex(row => row.SortOrder);
         });
         modelBuilder.Entity<DownloadRecoveryRow>(entity =>
@@ -139,6 +146,7 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.Property(row => row.ReleaseInfo).HasMaxLength(256).IsRequired();
             entity.Property(row => row.AddedAt).HasConversion(UtcTicksConverter);
             entity.Property(row => row.StagingFileName).HasMaxLength(512);
+            entity.Property(row => row.AutomaticallyManaged).IsRequired();
         });
         modelBuilder.Entity<ApplicationEventRow>(entity =>
         {
@@ -220,6 +228,15 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.Property(row => row.Generation).HasMaxLength(128).IsRequired();
             entity.Property(row => row.ItemId).HasMaxLength(64).IsRequired();
             entity.Property(row => row.DeletedAt).HasConversion(UtcTicksConverter);
+        });
+        modelBuilder.Entity<AutoManageSuppressionRow>(entity =>
+        {
+            entity.ToTable("AutoManageSuppressions");
+            entity.HasKey(row => new { row.ProfileGeneration, row.ContentId });
+            entity.Property(row => row.ProfileGeneration).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.ContentId).HasMaxLength(512).UseCollation("NOCASE");
+            entity.Property(row => row.Reason).HasMaxLength(24).IsRequired();
+            entity.Property(row => row.SuppressedAt).HasConversion(UtcTicksConverter);
         });
     }
 
@@ -314,6 +331,9 @@ internal sealed class ApplicationSettingsRow
     public int SchemaVersion { get; set; } = 1;
     public bool AutomaticUpdatesEnabled { get; set; }
     public string UpdateFrequency { get; set; } = "FifteenMinutes";
+    public bool AutoManageSavedMovies { get; set; }
+    public DateTimeOffset? AutoManageEnabledAt { get; set; }
+    public string? AutoManageProfileGeneration { get; set; }
 }
 
 internal sealed class ManagedMovieRegistryRow
@@ -326,6 +346,9 @@ internal sealed class ManagedMovieRegistryRow
     public DateTimeOffset DownloadedAt { get; set; }
     public DateTime LastWriteTimeUtc { get; set; }
     public long SortOrder { get; set; }
+    public bool IsAutomaticallyManaged { get; set; }
+    public DateTimeOffset? NuvioAddedAt { get; set; }
+    public int AutoManageMissingPolls { get; set; }
 }
 
 internal sealed class DownloadRecoveryRow
@@ -338,6 +361,7 @@ internal sealed class DownloadRecoveryRow
     public string? StagingFileName { get; set; }
     public long BytesReceived { get; set; }
     public bool Cancelled { get; set; }
+    public bool AutomaticallyManaged { get; set; }
 }
 
 internal sealed class ApplicationEventRow
@@ -413,4 +437,12 @@ internal sealed class JellyfinLocalDeletionRow
     public string Generation { get; set; } = string.Empty;
     public string ItemId { get; set; } = string.Empty;
     public DateTimeOffset DeletedAt { get; set; }
+}
+
+internal sealed class AutoManageSuppressionRow
+{
+    public string ProfileGeneration { get; set; } = string.Empty;
+    public string ContentId { get; set; } = string.Empty;
+    public string Reason { get; set; } = string.Empty;
+    public DateTimeOffset SuppressedAt { get; set; }
 }

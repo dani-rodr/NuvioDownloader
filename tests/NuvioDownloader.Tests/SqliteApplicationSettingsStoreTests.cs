@@ -95,6 +95,35 @@ public sealed class SqliteApplicationSettingsStoreTests
         Assert.Equal(UpdateCheckFrequency.Daily.ToString(), reader.GetString(1));
     }
 
+    [Fact]
+    public async Task SaveAsync_PersistsAutoManagePreferenceIndependently()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.Store.ReadAsync();
+
+        await fixture.Store.SaveAsync(new ApplicationSettings(1, false, UpdateCheckFrequency.Hourly, AutoManageSavedMovies: true));
+        var result = await fixture.Store.ReadAsync();
+
+        Assert.True(result.Settings.AutoManageSavedMovies);
+        Assert.False(result.Settings.AutomaticUpdatesEnabled);
+        Assert.Equal(UpdateCheckFrequency.Hourly, result.Settings.UpdateFrequency);
+    }
+
+    [Fact]
+    public async Task AutoManageSuppressions_ArePersistentAndProfileScoped()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var generations = new CacheGenerationStore(fixture.Root, "profile-test", "source-test");
+        var suppressions = new SqliteAutoManageSuppressionStore(fixture.Factory, generations);
+        const string contentId = "tt1234567";
+
+        await suppressions.SuppressAsync(contentId, "Evicted");
+        Assert.Contains(contentId, await suppressions.GetSuppressedAsync([contentId]));
+
+        generations.Rotate(library: true, sources: false);
+        Assert.DoesNotContain(contentId, await suppressions.GetSuppressedAsync([contentId]));
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         private Fixture(string root, TestContextFactory factory, SqliteApplicationSettingsStore store)

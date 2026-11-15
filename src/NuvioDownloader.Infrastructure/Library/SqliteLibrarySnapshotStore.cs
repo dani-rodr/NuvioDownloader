@@ -286,7 +286,7 @@ public sealed class SqliteLibrarySnapshotStore(
 
     private static SavedMovie ToMovie(LibraryMovieRow row) => new(
         row.Id, row.ContentId, row.Title, row.ReleaseInfo, row.AddedAt,
-        SafePoster(row.PosterUrl, row.ContentId), row.Description);
+        SafePoster(row.PosterUrl, row.ContentId), row.Description, row.FirstSeenAt);
 
     private static string Limit(string? value, int maximum) =>
         (value ?? string.Empty).Length <= maximum ? value ?? string.Empty : value![..maximum];

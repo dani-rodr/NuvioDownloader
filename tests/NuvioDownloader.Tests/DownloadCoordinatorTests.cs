@@ -65,6 +65,37 @@ public sealed class DownloadCoordinatorTests
     }
 
     [Fact]
+    public async Task QueueAutomatically_EvictsOnlyOldestAutomaticMovieWhenSpaceIsNeeded()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var oldest = new ManagedMovieFile("tt0000001", "Oldest", "oldest.mkv", Path.Combine(root, "oldest.mkv"), 8,
+                DateTimeOffset.UtcNow.AddDays(-1), DateTime.UtcNow, IsAutomaticallyManaged: true, NuvioAddedAt: DateTimeOffset.UtcNow.AddDays(-30));
+            var manual = new ManagedMovieFile("tt0000002", "Manual", "manual.mkv", Path.Combine(root, "manual.mkv"), 100,
+                DateTimeOffset.UtcNow.AddDays(-3), DateTime.UtcNow);
+            var newer = new ManagedMovieFile("tt0000003", "Newer", "newer.mkv", Path.Combine(root, "newer.mkv"), 8,
+                DateTimeOffset.UtcNow.AddDays(-1), DateTime.UtcNow, IsAutomaticallyManaged: true, NuvioAddedAt: DateTimeOffset.UtcNow.AddDays(-2));
+            var storage = new FakeStorage(root) { Files = [newer, manual, oldest], AvailableBytes = 0 };
+            var coordinator = CreateCoordinator(storage, new FakeValidator(), new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([1, 2, 3, 4])
+            }), sizeBytes: 4);
+            await coordinator.StartAsync(CancellationToken.None);
+            await coordinator.WaitForRecoveryAsync();
+            await coordinator.QueueAutomaticallyAsync(new SavedMovie("row", "tt1234567", "New download", "2026", DateTimeOffset.UtcNow, null, null));
+            await WaitForTerminalJobAsync(coordinator);
+
+            Assert.Equal(DownloadStatus.Completed, Assert.Single(coordinator.GetJobs()).Status);
+            Assert.Equal([oldest.ContentId], storage.DeletedContentIds);
+            Assert.Contains(manual, storage.Files);
+            Assert.Contains(newer, storage.Files);
+            await coordinator.StopAsync(CancellationToken.None);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public async Task MaintenancePause_PersistsJobAndRestartsItAfterProcessRestart()
     {
         var root = CreateTestRoot();
@@ -510,12 +541,15 @@ public sealed class DownloadCoordinatorTests
         public string? StagingPathOverride { get; init; }
         public bool Published { get; private set; }
         public long PublishedSize { get; private set; }
+        public long AvailableBytes { get; set; } = 900_000;
+        public IReadOnlyList<ManagedMovieFile> Files { get; set; } = [];
+        public List<string> DeletedContentIds { get; } = [];
 
         public Task<StorageSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(new StorageSnapshot(root, 1_000_000, 900_000, 0, 0, 1_000_000, 900_000, true));
+            Task.FromResult(new StorageSnapshot(root, 1_000_000, AvailableBytes, 0, Files.Count, 1_000_000, AvailableBytes, true));
 
         public Task<IReadOnlyList<ManagedMovieFile>> GetManagedMoviesAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<ManagedMovieFile>>([]);
+            Task.FromResult(Files);
 
         public string CreateStagingPath(string contentId) => StagingPathOverride ?? Path.Combine(root, $"{contentId}.partial");
 
@@ -526,7 +560,17 @@ public sealed class DownloadCoordinatorTests
             return Task.FromResult(new ManagedMovieFile(movie.ContentId, movie.Title, candidate.FileName ?? "movie.mkv", stagingPath, sizeBytes, DateTimeOffset.UtcNow, DateTime.UtcNow));
         }
 
-        public Task DeleteManagedMovieAsync(string contentId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task DeleteManagedMovieAsync(string contentId, CancellationToken cancellationToken = default)
+        {
+            var movie = Files.FirstOrDefault(item => item.ContentId == contentId);
+            if (movie is not null)
+            {
+                Files = Files.Where(item => item.ContentId != contentId).ToArray();
+                AvailableBytes += movie.SizeBytes;
+                DeletedContentIds.Add(contentId);
+            }
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class FakeHttpClientFactory(HttpClient client) : IHttpClientFactory

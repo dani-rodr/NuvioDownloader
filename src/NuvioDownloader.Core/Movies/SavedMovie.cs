@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace NuvioDownloader.Core.Movies;
 
 public sealed record SavedMovie(
@@ -7,4 +9,5 @@ public sealed record SavedMovie(
     string ReleaseInfo,
     DateTimeOffset AddedAt,
     string? PosterUrl,
-    string? Description);
+    string? Description,
+    [property: JsonIgnore] DateTimeOffset? FirstSeenAt = null);

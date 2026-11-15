@@ -45,7 +45,7 @@ public sealed class SqliteLibrarySnapshotStoreTests
         await store.RunCheckAsync("scheduled");
 
         var snapshot = await store.GetSnapshotAsync();
-        Assert.Equal([second], snapshot.Movies);
+        Assert.Equal([second], snapshot.Movies.Select(movie => movie with { FirstSeenAt = null }));
     }
 
     [Fact]

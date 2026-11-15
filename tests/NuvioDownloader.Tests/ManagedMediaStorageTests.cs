@@ -65,6 +65,29 @@ public sealed class ManagedMediaStorageTests
     }
 
     [Fact]
+    public async Task PublishAutomatically_PersistsAutomaticOwnershipAndNuvioSavedDate()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "media"));
+            var storage = await CreateStorageAsync(root);
+            var addedAt = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000);
+            var movie = new SavedMovie("library-row", "tt1234568", "Automatically Managed", "2023", addedAt, null, null);
+            var candidate = new DownloadCandidate(new Uri("https://example.invalid/movie.mkv"), "movie.mkv", "test", 4, true, false, new Dictionary<string, string>());
+            var stagingPath = storage.CreateStagingPath(movie.ContentId);
+            await File.WriteAllBytesAsync(stagingPath, [1, 2, 3, 4]);
+
+            await storage.PublishAutomaticallyAsync(movie, candidate, stagingPath, 4);
+            var persisted = Assert.Single(await storage.GetManagedMoviesAsync());
+
+            Assert.True(persisted.IsAutomaticallyManaged);
+            Assert.Equal(addedAt, persisted.NuvioAddedAt);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public async Task DeleteManagedMovieAsync_RefusesChangedRegisteredFile()
     {
         var root = CreateTestRoot();
