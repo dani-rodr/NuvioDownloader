@@ -1,6 +1,6 @@
 using NuvioDownloader.Core.Downloads;
 
-namespace NuvioDownloader.Web;
+namespace NuvioDownloader.Application.Movies;
 
 public static class BulkMovieEligibility
 {

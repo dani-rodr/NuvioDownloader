@@ -247,10 +247,10 @@ class WebAuthenticationSmokeTests(unittest.TestCase):
             "X-Forwarded-Proto": "https", "Cookie": self.cookie_header(nav_logout_cookies),
             "Content-Type": "application/json", csrf["headerName"]: csrf["requestToken"],
         }
-        self.assertEqual(200, app.request("PUT", "/api/v1/settings/library/check-interval-minutes", mutation_headers, '{"value":30}')[0])
-        self.assertEqual(400, app.request("PUT", "/api/v1/settings/library/check-interval-minutes", {
+        self.assertEqual(200, app.request("PUT", "/api/v1/settings/library", mutation_headers, '{"checkIntervalMinutes":30}')[0])
+        self.assertEqual(400, app.request("PUT", "/api/v1/settings/library", {
             "X-Forwarded-Proto": "https", "Cookie": self.cookie_header(nav_logout_cookies), "Content-Type": "application/json",
-        }, '{"value":30}')[0])
+        }, '{"checkIntervalMinutes":30}')[0])
         self.assertIsNotNone(nav_logout_form)
         status, logout_response, _ = app.request(
             "POST", "/admin/logout",

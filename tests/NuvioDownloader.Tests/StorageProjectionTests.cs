@@ -1,4 +1,6 @@
 using NuvioDownloader.Web;
+using NuvioDownloader.Application.Movies;
+using NuvioDownloader.Application.Storage;
 using NuvioDownloader.Core.Downloads;
 
 namespace NuvioDownloader.Tests;

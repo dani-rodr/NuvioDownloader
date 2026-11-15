@@ -10,9 +10,6 @@ internal sealed class AlwaysSavedLibrarySnapshotStore : ILibrarySnapshotStore
     public Task<LibraryCheckStatus> GetStatusAsync(CancellationToken cancellationToken = default) =>
         Task.FromResult(new LibraryCheckStatus(true, false, null, null, 0, null));
 
-    public Task<IReadOnlyList<LibraryChange>> GetChangesAsync(CancellationToken cancellationToken = default) =>
-        Task.FromResult<IReadOnlyList<LibraryChange>>([]);
-
     public Task<LibraryCheckStatus> RunCheckAsync(string trigger, CancellationToken cancellationToken = default) =>
         GetStatusAsync(cancellationToken);
 

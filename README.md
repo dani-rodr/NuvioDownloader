@@ -55,22 +55,22 @@ Set `LOCAL_UID` and `LOCAL_GID` in `.env` to `id -u` and `id -g` if your local a
 
 Treat addon URLs as secrets because they may embed private configuration tokens. Do not put credentials in source, command-line arguments, or diagnostic output. If Nuvio/AIOStreams configuration is changed outside the Settings helper, also change its corresponding nonsecret generation label (`NUVIO_LIBRARY_PROFILE_GENERATION` or `AIOSTREAMS_SOURCE_GENERATION`) so old-account cache data cannot be reused. The labels are not secrets or cache keys.
 
-Optional Jellyfin/Home Assistant environment variables are inert; populating them does not enable integrations. Never add admin credential editing to the integration credential flow.
+The supported integration credential editor is limited to Nuvio and AIOStreams. Existing unrelated `.env` entries are left untouched but are not read or exposed by the application.
 
 ## Architecture
 
 ```text
 src/
   NuvioDownloader.Core/           Domain models and integration contracts
-  NuvioDownloader.Application/    Use cases and application operations
-  NuvioDownloader.Infrastructure/ Nuvio/AIOStreams clients, SQLite, storage, workers
-  NuvioDownloader.Web/            Blazor UI and web host
-  NuvioDownloader.Updater/        Privileged updater and credential control handler
+  NuvioDownloader.Application/    Shared movie operations and storage projections
+  NuvioDownloader.Infrastructure/ Integration clients, SQLite, storage, and workers
+  NuvioDownloader.Web/            Blazor UI, authenticated MVC controllers, and web host
+  NuvioDownloader.Updater/        Separate privileged updater and credential handler
 tests/
   NuvioDownloader.Tests/
 ```
 
-The Web App uses Blazor Interactive Server rendering. `nuvio.db` in `APP_STATE_DIR` is the authority for complete movie snapshots and history, nonsecret estimates/settings, managed-file records, requested-download recovery, bounded events, and opaque cache generations/fences. Legacy JSON files are validated one-time import sources, not ongoing stores. Credentials, stream candidates/URLs, headers, and raw API responses are not persisted in SQLite.
+The Web App uses Blazor Interactive Server rendering; its JSON API uses built-in ASP.NET Core MVC controllers. `nuvio.db` in `APP_STATE_DIR` is the authority for complete movie snapshots, nonsecret estimates/settings, managed-file records, requested-download recovery, bounded events, and opaque cache generations/fences. Legacy JSON files are validated one-time import sources, not ongoing stores. Credentials, stream candidates/URLs, headers, and raw API responses are not persisted in SQLite. The existing database schema is retained; the removed Changes UI no longer writes membership history.
 
 The app authenticates every application page and interactive operation with the configured Administrator role; only minimal static assets, generic health checks, and login are anonymous. Login and credential submission require verified HTTPS. Behind a TLS proxy, forwarded headers are trusted only from exact `TRUSTED_PROXY_IPS` values and one hop; never trust the whole LAN. Cloudflare Access is optional defense in depth, not a substitute for app authentication.
 
@@ -78,28 +78,28 @@ The app authenticates every application page and interactive operation with the 
 
 The administrator-only, versioned JSON API is hosted by the same Web process at `/api/v1`; `/movies` is the canonical library page and `/` redirects there. API requests use the same HTTPS administrator login cookie as the UI. Obtain a request-verification token from `GET /api/v1/session/csrf` and send it in the returned header for every POST, PUT, or DELETE. API authentication failures return 401/403 responses rather than redirecting API clients to the HTML login page. Responses are marked `no-store`; cross-origin access is not enabled.
 
-The currently implemented route groups are:
+The controller-based API exposes these route groups:
 
 | Group | Routes |
 |---|---|
-| System | `GET /system/status` |
+| System | `GET /system/status`, `GET /storage` |
 | Movies | `GET /movies`, `GET /movies/{contentId}`, `GET /movies/{contentId}/source-estimate`, `POST /movies/{contentId}/source-checks`, `POST /movies/{contentId}/downloads`, `POST /movies/{contentId}/download-cancellation`, `DELETE /movies/{contentId}/managed-file`, `POST /movie-batches` (`download`, `check-sources`, or `delete-managed`) |
-| Library | `GET /library/status`, `POST /library/checks`, `GET /library/changes` |
-| Storage and jobs | `GET /storage`, `GET /downloads` |
-| Settings | `GET /settings`, `GET/PUT /settings/library/check-interval-minutes`, `GET/PUT /settings/updates`, individual automatic-update/check-frequency routes, and `GET/PUT /settings/integrations` plus individual integration-field routes |
-| Updates | `GET /updates/status`, `POST /updates/checks`, `POST /updates/applications`, `GET /operations/{operationId}` for the current update request |
+| Library | `GET /library/status`, `POST /library/checks` |
+| Jobs | `GET /downloads` |
+| Settings | `GET /settings`, `PUT /settings/library`, `PUT /settings/updates`, `PUT /settings/integrations` |
+| Updates | `GET /updates/status`, `POST /updates/checks`, `POST /updates/applications` |
 | Logs | `GET /logs` with bounded limit and severity/code/content-ID filters; `afterId` supports incremental reads |
 
-Integration-setting reads reveal only whether a value is configured. Update submissions are write-only and retain the allowlist/helper path; administrator credentials, environment dumps, stream URLs, headers, candidate objects, and managed-file absolute paths are never returned. Movie batches are capped at 50 IDs and report per-item outcomes. Updates remain digest-pinned and are applied only by the separate privileged updater. The API intentionally does not expose Docker, shell, filesystem, or raw infrastructure-log access. It does not currently offer OpenAPI/Swagger, durable general-purpose operation history, or a cursor for loading older log pages.
+Integration-setting reads reveal only whether Nuvio/AIOStreams values are configured. Credential submissions are write-only and retain the restricted helper path; administrator credentials, environment dumps, stream URLs, headers, candidate objects, and managed-file absolute paths are never returned. Movie batches are capped at 50 IDs and report per-item outcomes. Updates remain digest-pinned and are applied only by the separate privileged updater. The API intentionally does not expose Docker, shell, filesystem, or raw infrastructure-log access. It does not offer OpenAPI/Swagger or general-purpose operation history.
 
 ## Current behavior and safety
 
-- Movies render from the last complete SQLite snapshot. A hosted checker runs at startup and on the configured interval (default 15 minutes); manual refresh is available. Failed/incomplete reads preserve the prior snapshot. The first successful read is a baseline; later membership changes appear in Changes.
+- Movies render from the last complete SQLite snapshot. A hosted checker runs at startup and on the configured interval (default 15 minutes); manual refresh is available. Failed/incomplete reads preserve the prior snapshot. The first successful read is a baseline.
 - Source-size estimates never download media. An initial scanner can search saved movies with at most two concurrent source searches; terminal checks are not automatically repeated on estimate expiry. Users can explicitly retry. Starting a download re-resolves and revalidates its source.
 - Downloads are user-initiated, limited to eligible cached HTTPS AIOStreams candidates with a named non-local source. They are staged, size/free-space constrained, checked with `ffprobe`, and published only after successful transfer. Partial files are not treated as completed media.
 - Delete-local is limited to app-managed registry entries under `MEDIA_ROOT`; it does not unsave a Nuvio movie. Removing a movie from Nuvio never deletes local media or cancels jobs.
 - SQLite DB and WAL files must remain persistent and protected by app-UID filesystem permissions. Do not copy only the main DB while it is in use. Live backups use SQLite's online backup API and restore verification must use a new isolated state directory. Backups contain private library metadata.
-- No automatic library reconciliation, eviction, Jellyfin API call, or Home Assistant API call is active.
+- No automatic library reconciliation or eviction is active. Jellyfin/Home Assistant integration support is not included.
 
 ## Production: Proxmox Docker LXC
 

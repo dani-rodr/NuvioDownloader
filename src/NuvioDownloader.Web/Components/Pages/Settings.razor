@@ -28,7 +28,7 @@
     <section class="settings-card">
         <div class="settings-content">
             <h2 class="h5">Library cache</h2>
-            <p class="muted">Movies are shown from the last complete local snapshot. Library checks only detect changes—they never download or delete movies. Source-size estimates are checked only when explicitly requested and expire after five minutes.</p>
+            <p class="muted">Movies are shown from the last complete local snapshot. Library checks never download or delete movies. Source-size estimates are checked automatically for saved movies and expire after five minutes.</p>
             <div class="mb-3" style="max-width: 26rem">
                 <label class="form-label" for="library-check-interval">Background check interval (5–1440 minutes)</label>
                 <div class="d-flex gap-2">
@@ -95,38 +95,6 @@
                             <ClearField @bind-Value="_clearAioUserPassword" Label="Clear AIOStreams password" />
                         </div>
                         </div>
-                    </fieldset>
-                    <fieldset class="settings-card configuration-only">
-                        <legend>Jellyfin</legend>
-                        <p class="muted small">Configuration only — Jellyfin library refresh is not implemented.</p>
-                        <div class="row g-3">
-                        <div class="col-md-6">
-                            <label class="form-label" for="jellyfin-url">Jellyfin base URL</label>
-                            <input id="jellyfin-url" class="form-control" type="url" autocomplete="off" @bind="_jellyfinBaseUrl" />
-                            <ClearField @bind-Value="_clearJellyfinBaseUrl" Label="Clear Jellyfin base URL" />
-                        </div>
-                        <div class="col-md-6">
-                            <label class="form-label" for="jellyfin-key">Jellyfin API key</label>
-                            <input id="jellyfin-key" class="form-control" type="password" autocomplete="new-password" @bind="_jellyfinApiKey" />
-                            <ClearField @bind-Value="_clearJellyfinApiKey" Label="Clear Jellyfin API key" />
-                        </div>
-                        </div>
-                    </fieldset>
-                    <fieldset class="settings-card configuration-only">
-                        <legend>Home Assistant</legend>
-                        <p class="muted small">Configuration only — Home Assistant notifications are not implemented.</p>
-                        <div class="row g-3">
-                        <div class="col-md-6">
-                            <label class="form-label" for="ha-url">Home Assistant base URL</label>
-                            <input id="ha-url" class="form-control" type="url" autocomplete="off" @bind="_homeAssistantBaseUrl" />
-                            <ClearField @bind-Value="_clearHomeAssistantBaseUrl" Label="Clear Home Assistant base URL" />
-                        </div>
-                        <div class="col-md-6">
-                            <label class="form-label" for="ha-key">Home Assistant API key</label>
-                            <input id="ha-key" class="form-control" type="password" autocomplete="new-password" @bind="_homeAssistantApiKey" />
-                            <ClearField @bind-Value="_clearHomeAssistantApiKey" Label="Clear Home Assistant API key" />
-                        </div>
-                    </div>
                     </fieldset>
                     <div class="mt-3 d-flex gap-2 align-items-center flex-wrap">
                         <button class="btn btn-primary" type="submit" disabled="@(_savingCredentials || !IsSecureAdminSession())">@(_savingCredentials ? "Queueing…" : "Save credentials")</button>
@@ -212,20 +180,12 @@
     private string? _aioManifestUrl;
     private string? _aioUserUuid;
     private string? _aioUserPassword;
-    private string? _jellyfinBaseUrl;
-    private string? _jellyfinApiKey;
-    private string? _homeAssistantBaseUrl;
-    private string? _homeAssistantApiKey;
     private bool _clearNuvioEmail;
     private bool _clearNuvioPassword;
     private bool _clearNuvioApiKey;
     private bool _clearAioManifestUrl;
     private bool _clearAioUserUuid;
     private bool _clearAioUserPassword;
-    private bool _clearJellyfinBaseUrl;
-    private bool _clearJellyfinApiKey;
-    private bool _clearHomeAssistantBaseUrl;
-    private bool _clearHomeAssistantApiKey;
 
     protected override async Task OnInitializedAsync()
     {
@@ -359,10 +319,6 @@
         AddChange(changes, "AIOSTREAMS_MANIFEST_URL", _aioManifestUrl);
         AddChange(changes, "AIOSTREAMS_USER_UUID", _aioUserUuid);
         AddChange(changes, "AIOSTREAMS_USER_PASSWORD", _aioUserPassword);
-        AddChange(changes, "JELLYFIN_BASE_URL", _jellyfinBaseUrl);
-        AddChange(changes, "JELLYFIN_API_KEY", _jellyfinApiKey);
-        AddChange(changes, "HOME_ASSISTANT_BASE_URL", _homeAssistantBaseUrl);
-        AddChange(changes, "HOME_ASSISTANT_API_KEY", _homeAssistantApiKey);
 
         var clear = new List<string>();
         AddClear(clear, _clearNuvioEmail, "NUVIO_EMAIL");
@@ -371,10 +327,6 @@
         AddClear(clear, _clearAioManifestUrl, "AIOSTREAMS_MANIFEST_URL");
         AddClear(clear, _clearAioUserUuid, "AIOSTREAMS_USER_UUID");
         AddClear(clear, _clearAioUserPassword, "AIOSTREAMS_USER_PASSWORD");
-        AddClear(clear, _clearJellyfinBaseUrl, "JELLYFIN_BASE_URL");
-        AddClear(clear, _clearJellyfinApiKey, "JELLYFIN_API_KEY");
-        AddClear(clear, _clearHomeAssistantBaseUrl, "HOME_ASSISTANT_BASE_URL");
-        AddClear(clear, _clearHomeAssistantApiKey, "HOME_ASSISTANT_API_KEY");
 
         if (clear.Any(changes.ContainsKey))
         {
@@ -435,10 +387,7 @@
     {
         _nuvioEmail = _nuvioPassword = _nuvioApiKey = null;
         _aioManifestUrl = _aioUserUuid = _aioUserPassword = null;
-        _jellyfinBaseUrl = _jellyfinApiKey = _homeAssistantBaseUrl = _homeAssistantApiKey = null;
         _clearNuvioEmail = _clearNuvioPassword = _clearNuvioApiKey = false;
         _clearAioManifestUrl = _clearAioUserUuid = _clearAioUserPassword = false;
-        _clearJellyfinBaseUrl = _clearJellyfinApiKey = false;
-        _clearHomeAssistantBaseUrl = _clearHomeAssistantApiKey = false;
     }
 }

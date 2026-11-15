@@ -26,7 +26,7 @@
 
 ## Movies, Settings, Logs, and safe updates
 
-- [x] Reserve optional Jellyfin/Home Assistant credentials and env-only administrator login settings; no new integrations enabled.
+- [x] Keep administrator login credentials env-only. Dormant Jellyfin/Home Assistant credential support has since been removed from the app.
 - [x] Add bounded redacted structured application events and Logs view.
 - [x] Rename the library page to Movies and add Settings/Logs navigation.
 - [x] Add env-only administrator login credentials and reject login over untrusted HTTP.
@@ -37,7 +37,7 @@
 - [x] Add the HTTPS-only write-only integration credential editor and protected, allowlisted credential-to-env helper path; admin credentials remain excluded.
 - [x] Add an administrator-session JSON API for cached movies/library/storage/logs, explicit movie actions, settings and updater control; require CSRF for mutations and keep secret-bearing integration values write-only.
 - [x] Move the default library page to `/movies`, retain `/` as a redirect, and add bounded log polling plus a scrollable log view.
-- [ ] Review API contract coverage for grouped actions, complete log paging/live-tail behavior, and authenticated OpenAPI documentation before expanding public use.
+- [x] Replace management Minimal APIs with authenticated attribute-routed MVC controllers, share movie eligibility/batch execution and storage projection in Application, simplify settings routes, and remove Changes/inert integration endpoints. OpenAPI remains out of scope.
 - [x] Add scheduled/manual image update checks, configurable frequency, idle-only application, and digest-pinned rollback in the LXC helper.
 - [x] Use a recurring calendar trigger for the LXC updater timer so helper status remains fresh across timer/service restarts.
 - [x] Add in-process maintenance admission gate covering queued/in-flight downloads, source previews, and managed-file deletion.
@@ -57,7 +57,7 @@
 - [x] Enforce saved membership from the current complete local snapshot at queue admission and serialize admission against snapshot commits; recovery of already persisted user-requested jobs remains separate.
 - [x] Add startup/15-minute configurable/manual library checking, coalescing, bounded retry backoff, atomic successful snapshots, first-run baseline, and retained add/remove history.
 - [x] Persist five-minute source-size summaries and context-scoped terminal initial-check status; scan saved movies with at most two concurrent source searches, check new membership once, and keep retries user-triggered. Add explicit selected-size checks and generation-scoped invalidation. Never persist stream candidates, URLs, credentials, or headers.
-- [ ] Complete migration-security review for unsupported/unknown schema adoption, corruption/read-only behavior, readiness reporting, bounded history, and responsive Changes UI.
+- [ ] Complete migration-security review for unsupported/unknown schema adoption, corruption/read-only behavior, and readiness reporting. The Changes UI/history feature was removed; its persisted legacy table is retained but no longer written.
 - [x] Run `tests/test_web_authentication.py` in this WSL environment through Windows `python.exe` + `dotnet.exe`, with isolated Windows temporary state and explicitly forwarded synthetic environment.
 - [ ] Add synthetic performance measurements and Chrome browser checks; browser, responsive/accessibility, and query performance validation remain incomplete.
 - [x] Add a SQLite online-backup API and test restoring/integrity-checking an isolated backup. A production operator CLI/restore workflow remains out of scope.
@@ -86,10 +86,8 @@
 - [x] Exercise the safe idle/drain protocol with a fresh synthetic maintenance request before enabling automatic container replacement.
 - [ ] Consider an atomic same-filesystem staging-to-movies rename to reduce peak space for large remuxes.
 
-## Jellyfin, Home Assistant, and share setup
+## Optional playback/deployment checks (no app integrations)
 
-- [ ] Trigger Jellyfin library refresh after successful publication/deletion; make it retry independently from download state.
-- [ ] Add Home Assistant webhook notification on completion and actionable failures; keep an interface for future HA actions.
 - [x] Plan direct Proxmox host-to-LXC bind mounts for this single-node deployment; SMB/NFS is unnecessary.
 - [ ] Verify filesystem permissions, free-space reporting, and atomic publish behavior on the actual mounted SSD.
 

@@ -55,27 +55,6 @@ public sealed class SqliteLibrarySnapshotStore(
         }
     }
 
-    public async Task<IReadOnlyList<LibraryChange>> GetChangesAsync(CancellationToken cancellationToken = default)
-    {
-        if (!generations.IsLibraryTrusted) return [];
-        while (true)
-        {
-            var profile = generations.Current.ProfileGeneration;
-            await using var db = await contexts.CreateDbContextAsync(cancellationToken);
-            var retentionCutoff = DateTimeOffset.UtcNow.AddDays(-90);
-            var changes = await db.Changes.AsNoTracking()
-                .Where(change => change.ProfileGeneration == profile && change.DetectedAt >= retentionCutoff)
-                .OrderByDescending(change => change.DetectedAt)
-                .Take(500)
-                .ToArrayAsync(cancellationToken);
-            if (!generations.IsLibraryTrusted) return [];
-            if (profile == generations.Current.ProfileGeneration)
-            {
-                return changes.Select(change => new LibraryChange(change.ContentId, change.Title, change.ChangeType, change.DetectedAt)).ToArray();
-            }
-        }
-    }
-
     public Task<LibraryCheckStatus> RunCheckAsync(string trigger, CancellationToken cancellationToken = default)
     {
         if (trigger is not ("startup" or "scheduled" or "manual"))
@@ -183,17 +162,10 @@ public sealed class SqliteLibrarySnapshotStore(
             var profileState = await db.Profiles.SingleOrDefaultAsync(item => item.ProfileGeneration == profile, cancellationToken);
             var baseline = profileState?.HasSuccessfulSnapshot != true;
             var incoming = fetched.Select(movie => movie.ContentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var addedChanges = new List<(string ContentId, string Title)>();
-            var removedChanges = new List<(string ContentId, string Title)>();
-
             foreach (var movie in fetched)
             {
                 if (existing.TryGetValue(movie.ContentId, out var row))
                 {
-                    if (!baseline && !row.IsSaved)
-                    {
-                        addedChanges.Add((movie.ContentId, movie.Title));
-                    }
                     row.Id = movie.Id;
                     row.Title = Limit(movie.Title, 2048);
                     row.ReleaseInfo = Limit(movie.ReleaseInfo, 256);
@@ -206,10 +178,6 @@ public sealed class SqliteLibrarySnapshotStore(
                 }
                 else
                 {
-                    if (!baseline)
-                    {
-                        addedChanges.Add((movie.ContentId, movie.Title));
-                    }
                     db.Movies.Add(new LibraryMovieRow
                     {
                         ContentId = Limit(movie.ContentId, 512),
@@ -229,10 +197,6 @@ public sealed class SqliteLibrarySnapshotStore(
 
             foreach (var row in existing.Values.Where(row => row.IsSaved && !incoming.Contains(row.ContentId)))
             {
-                if (!baseline)
-                {
-                    removedChanges.Add((row.ContentId, row.Title));
-                }
                 row.IsSaved = false;
                 row.RemovedAt = now;
             }
@@ -254,27 +218,7 @@ public sealed class SqliteLibrarySnapshotStore(
             profileState.LastSucceededAt = now;
             profileState.MovieCount = fetched.Count;
             if (db.Entry(profileState).State == EntityState.Detached) db.Profiles.Add(profileState);
-            foreach (var change in addedChanges)
-            {
-                db.Changes.Add(new LibraryChangeRow
-                {
-                    ContentId = Limit(change.ContentId, 512), ChangeType = "Added",
-                    ProfileGeneration = profile,
-                    Title = Limit(change.Title, 2048), DetectedAt = now, RunId = db.ChangeTracker.Entries<LibraryCheckRow>().Single().Entity.Id
-                });
-            }
-            foreach (var change in removedChanges)
-            {
-                db.Changes.Add(new LibraryChangeRow
-                {
-                    ContentId = change.ContentId, ChangeType = "Removed",
-                    ProfileGeneration = profile,
-                    Title = change.Title, DetectedAt = now, RunId = db.ChangeTracker.Entries<LibraryCheckRow>().Single().Entity.Id
-                });
-            }
             var historyCutoff = now.AddDays(-90);
-            await db.Changes.Where(change => change.ProfileGeneration == profile && change.DetectedAt < historyCutoff).Take(500)
-                .ExecuteDeleteAsync(cancellationToken);
             await db.Checks.Where(check => check.ProfileGeneration == profile && check.CompletedAt != null && check.CompletedAt < historyCutoff)
                 .OrderBy(check => check.Id).Take(500)
                 .ExecuteDeleteAsync(cancellationToken);

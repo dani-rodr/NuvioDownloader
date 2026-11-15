@@ -1,7 +1,7 @@
 using NuvioDownloader.Core.Downloads;
 using NuvioDownloader.Core.Movies;
 
-namespace NuvioDownloader.Web;
+namespace NuvioDownloader.Application.Movies;
 
 public sealed record BulkMovieTarget(string ContentId, SavedMovie Movie, bool HasManagedFile);
 

@@ -16,13 +16,13 @@ public sealed class FileIntegrationCredentialClientTests
             var client = CreateClient(root);
             var requestId = await client.SubmitAsync(
                 new Dictionary<string, string> { ["NUVIO_PASSWORD"] = "sentinel-secret" },
-                ["JELLYFIN_API_KEY"]);
+                ["AIOSTREAMS_USER_UUID"]);
 
             var path = Path.Combine(root, $"credentials-{requestId}.json");
             using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path));
             Assert.Equal("CredentialChange", document.RootElement.GetProperty("operation").GetString());
             Assert.Equal("sentinel-secret", document.RootElement.GetProperty("changes").GetProperty("NUVIO_PASSWORD").GetString());
-            Assert.Equal("JELLYFIN_API_KEY", document.RootElement.GetProperty("clear")[0].GetString());
+            Assert.Equal("AIOSTREAMS_USER_UUID", document.RootElement.GetProperty("clear")[0].GetString());
             await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
             {
                 DataSource = Path.Combine(root, "nuvio.db"), Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly

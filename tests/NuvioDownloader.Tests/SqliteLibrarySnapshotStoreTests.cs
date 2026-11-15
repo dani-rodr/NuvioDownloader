@@ -13,7 +13,7 @@ namespace NuvioDownloader.Tests;
 public sealed class SqliteLibrarySnapshotStoreTests
 {
     [Fact]
-    public async Task RunCheckAsync_UsesBaselineThenAtomicallyTracksAddsAndRemovals()
+    public async Task RunCheckAsync_UsesBaselineAndAtomicallyAppliesMembership()
     {
         await using var database = await TestDatabase.CreateAsync();
         var first = Movie("tt-one", "One");
@@ -23,17 +23,11 @@ public sealed class SqliteLibrarySnapshotStoreTests
 
         var baseline = await store.RunCheckAsync("startup");
         Assert.True(baseline.HasSuccessfulSnapshot);
-        Assert.Empty(await store.GetChangesAsync());
-
         await store.RunCheckAsync("scheduled");
         await store.RunCheckAsync("scheduled");
 
         var snapshot = await store.GetSnapshotAsync();
         Assert.Equal([second], snapshot.Movies);
-        var changes = await store.GetChangesAsync();
-        Assert.Collection(changes,
-            change => Assert.Equal(("tt-one", "Removed"), (change.ContentId, change.ChangeType)),
-            change => Assert.Equal(("tt-two", "Added"), (change.ContentId, change.ChangeType)));
     }
 
     [Fact]

@@ -1,4 +1,4 @@
-namespace NuvioDownloader.Web;
+namespace NuvioDownloader.Application.Storage;
 
 public sealed record ProjectionDemand(string ContentId, long? TotalBytes, long BytesReceived = 0);
 

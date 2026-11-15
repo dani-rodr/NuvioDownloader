@@ -9,20 +9,19 @@ public sealed class MovieLibraryService(ILibrarySnapshotStore snapshots, IManage
     {
         var snapshot = await snapshots.GetSnapshotAsync(cancellationToken);
         var managed = await storage.GetManagedMoviesAsync(cancellationToken);
-        var managedById = managed.ToDictionary(file => file.ContentId, StringComparer.OrdinalIgnoreCase);
-        var savedIds = snapshot.Movies.Select(movie => movie.ContentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return CombineManagedMovies(snapshot.Movies.Select(movie => new MovieLibraryItem(movie, null)), managed);
+    }
 
-        var saved = snapshot.Movies
-            .Select(movie => new MovieLibraryItem(
-                movie,
-                managedById.GetValueOrDefault(movie.ContentId),
-                true));
-        var localOnly = managed
-            .Where(file => !savedIds.Contains(file.ContentId))
-            .Select(file => new MovieLibraryItem(
-                new SavedMovie(file.ContentId, file.ContentId, file.Title, string.Empty, file.DownloadedAt, null, null),
-                file,
-                false));
+    public static IReadOnlyList<MovieLibraryItem> CombineManagedMovies(
+        IEnumerable<MovieLibraryItem> libraryMovies,
+        IReadOnlyList<ManagedMovieFile> managed)
+    {
+        var savedMovies = libraryMovies.Where(item => item.IsSaved).ToArray();
+        var managedById = managed.ToDictionary(file => file.ContentId, StringComparer.OrdinalIgnoreCase);
+        var savedIds = savedMovies.Select(item => item.Movie.ContentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var saved = savedMovies.Select(item => item with { ManagedFile = managedById.GetValueOrDefault(item.Movie.ContentId) });
+        var localOnly = managed.Where(file => !savedIds.Contains(file.ContentId))
+            .Select(file => new MovieLibraryItem(new SavedMovie(file.ContentId, file.ContentId, file.Title, string.Empty, file.DownloadedAt, null, null), file, false));
 
         return saved.Concat(localOnly)
             .OrderByDescending(item => item.IsSaved)
@@ -32,9 +31,6 @@ public sealed class MovieLibraryService(ILibrarySnapshotStore snapshots, IManage
 
     public Task<LibraryCheckStatus> GetStatusAsync(CancellationToken cancellationToken = default) =>
         snapshots.GetStatusAsync(cancellationToken);
-
-    public Task<IReadOnlyList<LibraryChange>> GetChangesAsync(CancellationToken cancellationToken = default) =>
-        snapshots.GetChangesAsync(cancellationToken);
 
     public Task<LibraryCheckStatus> CheckNowAsync(CancellationToken cancellationToken = default) =>
         snapshots.RunCheckAsync("manual", cancellationToken);

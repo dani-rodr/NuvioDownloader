@@ -830,18 +830,7 @@
             else
             {
                 var managed = await Storage.GetManagedMoviesAsync(cancellationToken);
-                var managedById = managed.ToDictionary(file => file.ContentId, StringComparer.OrdinalIgnoreCase);
-                var savedIds = _movies.Where(item => item.IsSaved)
-                    .Select(item => item.Movie.ContentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var saved = _movies.Where(item => item.IsSaved)
-                    .Select(item => item with { ManagedFile = managedById.GetValueOrDefault(item.Movie.ContentId) });
-                var localOnly = managed.Where(file => !savedIds.Contains(file.ContentId))
-                    .Select(file => new MovieLibraryItem(
-                        new SavedMovie(file.ContentId, file.ContentId, file.Title, string.Empty, file.DownloadedAt, null, null),
-                        file,
-                        false));
-                _movies = saved.Concat(localOnly).OrderByDescending(item => item.IsSaved)
-                    .ThenByDescending(item => item.Movie.AddedAt).ToArray();
+                _movies = MovieLibraryService.CombineManagedMovies(_movies, managed);
                 PruneSelection();
             }
             _storage = await Storage.GetSnapshotAsync(cancellationToken);

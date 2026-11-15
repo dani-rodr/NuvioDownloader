@@ -87,8 +87,6 @@ public sealed class InitialSourceEstimateScannerTests
             Task.FromResult(new LibrarySnapshot(_movies, new LibraryCheckStatus(HasSuccessfulSnapshot, false, null, null, _movies.Count, null)));
         public Task<LibraryCheckStatus> GetStatusAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new LibraryCheckStatus(true, false, null, null, _movies.Count, null));
-        public Task<IReadOnlyList<LibraryChange>> GetChangesAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<LibraryChange>>([]);
         public Task<LibraryCheckStatus> RunCheckAsync(string trigger, CancellationToken cancellationToken = default) => GetStatusAsync(cancellationToken);
         public Task AdmitSavedMovieAsync(string contentId, Func<CancellationToken, Task> admission, CancellationToken cancellationToken = default) => admission(cancellationToken);
     }

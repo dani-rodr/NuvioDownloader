@@ -28,6 +28,8 @@ builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
 // Add services to the container.
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
+builder.Services.AddControllers(options => options.Filters.Add<ApiSafetyFilter>());
+builder.Services.AddScoped<ApiSafetyFilter>();
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddScoped<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider, CookieRevalidatingAuthenticationStateProvider>();
 builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
@@ -281,7 +283,7 @@ app.UseHttpsRedirection();
 
 app.MapStaticAssets().AllowAnonymous();
 app.MapGet("/", () => Results.Redirect("/movies")).RequireAuthorization();
-app.MapManagementApi();
+app.MapControllers();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode()
     .RequireAuthorization();

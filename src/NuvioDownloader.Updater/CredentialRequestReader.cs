@@ -19,9 +19,7 @@ internal static class CredentialRequestReader
     private static readonly HashSet<string> AllowedKeys = new(StringComparer.Ordinal)
     {
         "NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY",
-        "AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD",
-        "JELLYFIN_BASE_URL", "JELLYFIN_API_KEY",
-        "HOME_ASSISTANT_BASE_URL", "HOME_ASSISTANT_API_KEY"
+        "AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD"
     };
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -94,19 +92,16 @@ internal static class CredentialRequestReader
         {
             if (string.IsNullOrWhiteSpace(value) || value.Length > 4096 || value.Any(char.IsControl))
                 throw new JsonException();
-            if (key == "AIOSTREAMS_MANIFEST_URL" && !ValidUrl(value, requireHttps: true))
-                throw new JsonException();
-            if (key is "JELLYFIN_BASE_URL" or "HOME_ASSISTANT_BASE_URL" && !ValidUrl(value, requireHttps: false))
+            if (key == "AIOSTREAMS_MANIFEST_URL" && !ValidHttpsUrl(value))
                 throw new JsonException();
         }
     }
 
     public static bool IsAllowedKey(string key) => AllowedKeys.Contains(key);
 
-    private static bool ValidUrl(string value, bool requireHttps) =>
+    private static bool ValidHttpsUrl(string value) =>
         Uri.TryCreate(value, UriKind.Absolute, out var uri)
-        && uri.Scheme is "https" or "http"
-        && (!requireHttps || uri.Scheme == "https")
+        && uri.Scheme == "https"
         && !string.IsNullOrEmpty(uri.Host)
         && string.IsNullOrEmpty(uri.UserInfo)
         && string.IsNullOrEmpty(uri.Fragment);
