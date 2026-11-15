@@ -90,12 +90,11 @@
 ## Optional Jellyfin movie-library integration
 
 - [x] Add a generation-scoped, transactional, paginated Jellyfin filesystem-movie snapshot with bounded responses, retained complete snapshots on failure, startup/periodic/manual sync, and safe connection status.
-- [x] Add Jellyfin URL/key entry through the restricted updater helper and fence Jellyfin cache use until the exact credential acknowledgment is resolved (legacy implementation).
-- [ ] Move only Jellyfin URL/API key to encrypted SQLite with an explicit one-time legacy import, fail-closed clear semantics, and separately protected Data Protection keys; diagnose 401 as rejected API key. Do not migrate other integrations or deploy without explicit rollout authorization.
+- [x] Replace helper-based Jellyfin credential storage with encrypted SQLite configuration, explicit one-time legacy import, fail-closed clear semantics, separately protected Data Protection keys, and actionable HTTP 401 diagnosis. Nuvio/AIOStreams helper paths remain unchanged.
 - [x] Merge Nuvio, Jellyfin, and app-managed movies using exact IMDb IDs; expose All/Nuvio-saved/Downloaded views and prevent downloads for movies already available locally.
 - [x] Add persisted capped-backoff source retries with bounded concurrency, selected-movie storage projection, and best-effort targeted Jellyfin publication notification with a coalesced scan fallback.
 - [x] Add focused tests for movie merging, retry persistence/backoff, credential fencing, repeat-sync replacement, and preservation of complete snapshots after invalid responses.
-- [ ] Review and approve a coordinated production rollout separately; no Jellyfin feature deployment is authorized by implementation completion.
+- [x] Complete the explicitly approved coordinated Jellyfin configuration rollout through the restricted updater; verify app readiness, applied schema migration, zero active operations, released maintenance gate, and re-enabled updater timer. A valid Jellyfin API key is still needed to verify successful sync.
 
 ## Optional playback/deployment checks (no app integrations)
 
