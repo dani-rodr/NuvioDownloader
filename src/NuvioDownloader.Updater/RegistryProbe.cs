@@ -328,7 +328,7 @@ internal static class UpdateProcessLock
         {
             var handle = NativeFileLock.OpenLockFile(path);
             var stream = new FileStream(handle, FileAccess.ReadWrite);
-            if (!LinuxFileMetadata.HasIdentity(path, 0, 0, UnixFileMode.UserRead | UnixFileMode.UserWrite))
+            if (!LinuxFileMetadata.HasIdentity(path, 0, 1000, UnixFileMode.UserRead | UnixFileMode.UserWrite))
             {
                 stream.Dispose();
                 throw new UpdaterOperationException("ControlStorageUnavailable");
