@@ -29,15 +29,28 @@ public sealed class StorageProjectionTests
     }
 
     [Theory]
-    [InlineData(true, false, null, true)]
-    [InlineData(true, false, DownloadStatus.Failed, true)]
-    [InlineData(true, false, DownloadStatus.Queued, false)]
-    [InlineData(true, false, DownloadStatus.Downloading, false)]
-    [InlineData(true, true, null, false)]
-    [InlineData(false, false, null, false)]
-    public void NotDownloadedFilter_IncludesSavedMoviesWithoutLocalRecordsAndExcludesPresentOrActive(
-        bool isSaved, bool alreadyLocal, DownloadStatus? status, bool expected) =>
-        Assert.Equal(expected, BulkMovieEligibility.CanShowNotDownloaded(isSaved, alreadyLocal, status));
+    [InlineData(true, false, null, false, true)]
+    [InlineData(true, false, DownloadStatus.Failed, false, true)]
+    [InlineData(true, false, null, true, false)]
+    [InlineData(true, false, DownloadStatus.NoSources, true, false)]
+    [InlineData(true, false, DownloadStatus.Queued, false, false)]
+    [InlineData(true, false, DownloadStatus.Downloading, false, false)]
+    [InlineData(true, true, null, false, false)]
+    [InlineData(false, false, null, false, false)]
+    public void NotDownloadedFilter_ExcludesUnavailablePresentAndActiveMovies(
+        bool isSaved, bool alreadyLocal, DownloadStatus? status, bool sourceUnavailable, bool expected) =>
+        Assert.Equal(expected, BulkMovieEligibility.CanShowNotDownloaded(isSaved, alreadyLocal, status, sourceUnavailable));
+
+    [Theory]
+    [InlineData(true, false, DownloadStatus.NoSources, true, true)]
+    [InlineData(true, false, null, true, true)]
+    [InlineData(true, false, null, false, false)]
+    [InlineData(true, false, DownloadStatus.Downloading, true, false)]
+    [InlineData(true, true, DownloadStatus.NoSources, true, false)]
+    [InlineData(false, false, DownloadStatus.NoSources, true, false)]
+    public void UnavailableFilter_RequiresSavedMissingMovieAndUnavailableSource(
+        bool isSaved, bool alreadyLocal, DownloadStatus? status, bool sourceUnavailable, bool expected) =>
+        Assert.Equal(expected, BulkMovieEligibility.CanShowUnavailable(isSaved, alreadyLocal, status, sourceUnavailable));
 
     [Fact]
     public void Calculate_PrioritizesActiveDownloadsThenFitsNewestMoviesAndSkipsOversizedMovies()

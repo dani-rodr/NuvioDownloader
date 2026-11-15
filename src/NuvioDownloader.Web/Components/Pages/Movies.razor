@@ -147,13 +147,14 @@
 
     <div class="list-toolbar">
         <div>
-            <h2>@(_movieView switch { 1 => "Saved", 2 => "Downloaded", 3 => "Queue", 4 => "Not downloaded", _ => "All movies" }) <span class="count-pill">@VisibleMovies.Count</span></h2>
+            <h2>@(_movieView switch { 1 => "Saved", 2 => "Downloaded", 3 => "Queue", 4 => "Not downloaded", 5 => "Unavailable", _ => "All movies" }) <span class="count-pill">@VisibleMovies.Count</span></h2>
             <div class="d-flex gap-2 mt-2" role="group" aria-label="Movie list">
                 <button class="btn btn-sm @(_movieView == 0 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 0">All movies (@_movies.Count)</button>
                 <button class="btn btn-sm @(_movieView == 1 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 1">Saved (@_movies.Count(item => item.IsSaved))</button>
                 <button class="btn btn-sm @(_movieView == 2 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 2">Downloaded (@_movies.Count(item => item.IsDownloaded))</button>
                 <button class="btn btn-sm @(_movieView == 3 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 3">Queue (@_jobs.Count(job => IsQueueStatus(job.Status)))</button>
                 <button class="btn btn-sm @(_movieView == 4 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 4">Not downloaded (@_movies.Count(IsNotDownloadedEligible))</button>
+                <button class="btn btn-sm @(_movieView == 5 ? "btn-primary" : "btn-outline-secondary")" @onclick="() => _movieView = 5">Unavailable (@_movies.Count(IsUnavailableEligible))</button>
             </div>
             <div class="d-flex align-items-center gap-3 mt-2">
                 <label class="form-check-label small"><input @ref="_selectAllInput" class="form-check-input me-2" type="checkbox" checked="@AllVisibleSelected" aria-checked="@(SomeVisibleSelected ? "mixed" : AllVisibleSelected ? "true" : "false")" @onchange="ToggleAllVisible" />Select all visible</label>
@@ -185,7 +186,7 @@
     }
     else if (VisibleMovies.Count == 0 && _error is null)
     {
-        <div class="empty-state">@(_movieView == 2 ? "No downloaded movies are available on storage." : _movieView == 4 ? "No saved movies are confirmed missing from storage." : _libraryStatus?.HasSuccessfulSnapshot == true ? "No movies were found in this view." : "The initial Nuvio library check has not completed yet.")</div>
+        <div class="empty-state">@(_movieView == 2 ? "No downloaded movies are available on storage." : _movieView == 4 ? "No saved movies need a download." : _movieView == 5 ? "No saved movies are currently unavailable." : _libraryStatus?.HasSuccessfulSnapshot == true ? "No movies were found in this view." : "The initial Nuvio library check has not completed yet.")</div>
     }
     else
     {
@@ -390,6 +391,7 @@
                 2 => item.IsDownloaded,
                 3 => IsQueueStatus(JobFor(item.Movie.ContentId)?.Status),
                 4 => IsNotDownloadedEligible(item),
+                5 => IsUnavailableEligible(item),
                 _ => true
             }).ToList();
             if (_movieView == 3)
@@ -403,7 +405,13 @@
         }
     }
     private bool IsNotDownloadedEligible(MovieLibraryItem item) =>
-        BulkMovieEligibility.CanShowNotDownloaded(item.IsSaved, item.IsDownloaded, JobFor(item.Movie.ContentId)?.Status);
+        BulkMovieEligibility.CanShowNotDownloaded(item.IsSaved, item.IsDownloaded,
+            JobFor(item.Movie.ContentId)?.Status, IsSourceUnavailable(item.Movie.ContentId));
+    private bool IsUnavailableEligible(MovieLibraryItem item) =>
+        BulkMovieEligibility.CanShowUnavailable(item.IsSaved, item.IsDownloaded,
+            JobFor(item.Movie.ContentId)?.Status, IsSourceUnavailable(item.Movie.ContentId));
+    private bool IsSourceUnavailable(string contentId) => JobFor(contentId)?.Status == DownloadStatus.NoSources
+        || _previews.TryGetValue(contentId, out var preview) && preview.Status == MovieSourcePreviewStatus.NoSources;
     private bool AllVisibleSelected => VisibleMovies.Count > 0 && VisibleMovies.All(item => _selectedIds.Contains(item.Movie.ContentId));
     private bool SomeVisibleSelected => VisibleMovies.Any(item => _selectedIds.Contains(item.Movie.ContentId)) && !AllVisibleSelected;
     private StorageProjection Projection => _storage is null
