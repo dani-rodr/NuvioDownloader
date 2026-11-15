@@ -85,13 +85,9 @@ public sealed class DownloadCoordinatorTests
             using var drainTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await gate.WaitForIdleAsync(drainTimeout.Token);
             Assert.Equal(DownloadStatus.Paused, Assert.Single(firstCoordinator.GetJobs()).Status);
-            using (var queue = System.Text.Json.JsonDocument.Parse(
-                       await File.ReadAllTextAsync(Path.Combine(root, "state", "download-queue.json"))))
-            {
-                var persistedJob = Assert.Single(queue.RootElement.GetProperty("jobs").EnumerateArray().ToArray());
-                Assert.Equal(movie.ContentId, persistedJob.GetProperty("contentId").GetString());
-                Assert.Equal(System.Text.Json.JsonValueKind.Null, persistedJob.GetProperty("stagingFileName").ValueKind);
-            }
+            Assert.Equal(1, PersistedJobCount(Path.Combine(root, "state", "download-queue.json")));
+            Assert.Equal(movie.ContentId, PersistedJobContentId(Path.Combine(root, "state", "download-queue.json")));
+            Assert.Null(PersistedJobStagingFileName(Path.Combine(root, "state", "download-queue.json")));
 
             await firstCoordinator.StopAsync(CancellationToken.None);
 
@@ -107,7 +103,6 @@ public sealed class DownloadCoordinatorTests
             Assert.Equal(DownloadStatus.Completed, Assert.Single(resumedCoordinator.GetJobs()).Status);
             Assert.Equal(2, firstHandler.RequestCount + resumedHandler.RequestCount);
             Assert.True(storage.Published);
-            Assert.False(File.ReadAllText(Path.Combine(root, "state", "download-queue.json")).Contains("poster.example", StringComparison.Ordinal));
             var cleanupDeadline = DateTimeOffset.UtcNow.AddSeconds(5);
             while (PersistedJobCount(Path.Combine(root, "state", "download-queue.json")) != 0)
             {
@@ -115,11 +110,7 @@ public sealed class DownloadCoordinatorTests
                     throw new TimeoutException("The completed download was not removed from the recovery queue.");
                 await Task.Delay(10);
             }
-            using (var queue = System.Text.Json.JsonDocument.Parse(
-                       await File.ReadAllTextAsync(Path.Combine(root, "state", "download-queue.json"))))
-            {
-                Assert.Empty(queue.RootElement.GetProperty("jobs").EnumerateArray());
-            }
+            Assert.False(File.Exists(Path.Combine(root, "state", "download-queue.json")));
             await resumedCoordinator.StopAsync(CancellationToken.None);
         }
         finally
@@ -172,9 +163,7 @@ public sealed class DownloadCoordinatorTests
             await coordinator.WaitForRecoveryAsync();
 
             Assert.Empty(coordinator.GetJobs());
-            using var queue = System.Text.Json.JsonDocument.Parse(
-                await File.ReadAllTextAsync(Path.Combine(stateRoot, "download-queue.json")));
-            Assert.Empty(queue.RootElement.GetProperty("jobs").EnumerateArray());
+            Assert.False(File.Exists(Path.Combine(stateRoot, "download-queue.json")));
             await coordinator.StopAsync(CancellationToken.None);
         }
         finally
@@ -184,7 +173,7 @@ public sealed class DownloadCoordinatorTests
     }
 
     [Fact]
-    public async Task Startup_MirrorsRecoveryQueueToSqliteAndRepairsCorruptProjection()
+    public async Task Startup_ImportsQueueOnceAndRemovesLegacyProjection()
     {
         var root = CreateTestRoot();
         try
@@ -210,6 +199,7 @@ public sealed class DownloadCoordinatorTests
             await first.StartAsync(CancellationToken.None);
             await first.WaitForRecoveryAsync();
             await first.StopAsync(CancellationToken.None);
+            Assert.False(File.Exists(queuePath));
 
             await File.WriteAllTextAsync(queuePath, "{broken");
             var second = CreateCoordinator(new FakeStorage(root), new FakeValidator(),
@@ -218,9 +208,7 @@ public sealed class DownloadCoordinatorTests
             await second.StartAsync(CancellationToken.None);
             await second.WaitForRecoveryAsync();
 
-            using var recoveredProjection = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(queuePath));
-            Assert.Equal("tt1234567", Assert.Single(recoveredProjection.RootElement.GetProperty("jobs").EnumerateArray())
-                .GetProperty("contentId").GetString());
+            Assert.False(File.Exists(queuePath));
             await using var connection = new Microsoft.Data.Sqlite.SqliteConnection(connectionString);
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
@@ -316,9 +304,7 @@ public sealed class DownloadCoordinatorTests
 
             Assert.True(handler.FirstRequestCancelled.Task.IsCompleted);
             Assert.False(storage.Published);
-            using var queue = System.Text.Json.JsonDocument.Parse(
-                await File.ReadAllTextAsync(queuePath));
-            Assert.Empty(queue.RootElement.GetProperty("jobs").EnumerateArray());
+            Assert.False(File.Exists(queuePath));
             await coordinator.StopAsync(CancellationToken.None);
         }
         finally
@@ -399,15 +385,31 @@ public sealed class DownloadCoordinatorTests
         long sizeBytes,
         long maximumBytes = 1024,
         MaintenanceGate? gate = null,
-        IDbContextFactory<LibraryDbContext>? databaseContexts = null) =>
-        new(
+        IDbContextFactory<LibraryDbContext>? databaseContexts = null)
+    {
+        var stateRoot = Path.Combine(((FakeStorage)storage).Root, "state");
+        if (databaseContexts is null)
+        {
+            Directory.CreateDirectory(stateRoot);
+            var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(stateRoot, "nuvio.db"), Pooling = false
+            }.ToString();
+            var generations = new CacheGenerationStore(stateRoot, "profile-test", "source-test");
+            var options = new DbContextOptionsBuilder<LibraryDbContext>().UseSqlite(connectionString).Options;
+            databaseContexts = new TestContextFactory(options, generations);
+            new LibraryDatabaseInitializer(databaseContexts, Options.Create(new LibraryCheckOptions()),
+                NullLogger<LibraryDatabaseInitializer>.Instance).StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        return new(
             new FakeResolver(sizeBytes),
             storage,
             validator,
             new FakeHttpClientFactory(new HttpClient(handler)),
             Options.Create(new MediaOptions
             {
-                StateRoot = Path.Combine(((FakeStorage)storage).Root, "state"),
+                StateRoot = stateRoot,
                 StagingRoot = ((FakeStorage)storage).Root,
                 MinimumFreeSpaceBytes = 0,
                 MaximumDownloadBytes = maximumBytes
@@ -416,6 +418,7 @@ public sealed class DownloadCoordinatorTests
             gate ?? new MaintenanceGate(),
             new AlwaysSavedLibrarySnapshotStore(),
             databaseContexts);
+    }
 
     private sealed class TestContextFactory(DbContextOptions<LibraryDbContext> options, CacheGenerationStore generations)
         : IDbContextFactory<LibraryDbContext>
@@ -441,8 +444,38 @@ public sealed class DownloadCoordinatorTests
 
     private static int PersistedJobCount(string queuePath)
     {
-        using var queue = System.Text.Json.JsonDocument.Parse(File.ReadAllText(queuePath));
-        return queue.RootElement.GetProperty("jobs").GetArrayLength();
+        using var connection = OpenRecoveryDatabase(queuePath);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM DownloadRecovery;";
+        return Convert.ToInt32(command.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static string PersistedJobContentId(string queuePath)
+    {
+        using var connection = OpenRecoveryDatabase(queuePath);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT ContentId FROM DownloadRecovery LIMIT 1;";
+        return (string)command.ExecuteScalar()!;
+    }
+
+    private static string? PersistedJobStagingFileName(string queuePath)
+    {
+        using var connection = OpenRecoveryDatabase(queuePath);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT StagingFileName FROM DownloadRecovery LIMIT 1;";
+        var value = command.ExecuteScalar();
+        return value is DBNull ? null : (string?)value;
+    }
+
+    private static Microsoft.Data.Sqlite.SqliteConnection OpenRecoveryDatabase(string queuePath)
+    {
+        var stateRoot = Path.GetDirectoryName(queuePath)!;
+        var connection = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(stateRoot, "nuvio.db"), Pooling = false
+        }.ToString());
+        connection.Open();
+        return connection;
     }
 
     private static string CreateTestRoot()

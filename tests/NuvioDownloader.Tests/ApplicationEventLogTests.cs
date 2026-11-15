@@ -12,7 +12,7 @@ public sealed class ApplicationEventLogTests
         using var loggerFactory = LoggerFactory.Create(_ => { });
         try
         {
-            var eventLog = new JsonlApplicationEventLog(root, loggerFactory.CreateLogger<JsonlApplicationEventLog>());
+            var eventLog = new SqliteApplicationEventLog(root, loggerFactory.CreateLogger<SqliteApplicationEventLog>());
             await eventLog.WriteAsync(
                 "Information",
                 "test.event",
@@ -36,22 +36,52 @@ public sealed class ApplicationEventLogTests
     }
 
     [Fact]
-    public async Task ReadRecentAsync_SkipsMalformedLinesAndClampsRequestedCount()
+    public async Task ReadRecentAsync_ClampsRequestedCountAndReturnsChronologicalOrder()
     {
         var root = CreateRoot();
         using var loggerFactory = LoggerFactory.Create(_ => { });
         try
         {
-            var eventLog = new JsonlApplicationEventLog(root, loggerFactory.CreateLogger<JsonlApplicationEventLog>());
+            var eventLog = new SqliteApplicationEventLog(root, loggerFactory.CreateLogger<SqliteApplicationEventLog>());
             await eventLog.WriteAsync("Information", "test.one", "One");
-            await File.AppendAllTextAsync(Path.Combine(root, "logs", "events.jsonl"), "{broken}");
             await eventLog.WriteAsync("Information", "test.two", "Two");
 
             var result = await eventLog.ReadRecentAsync(int.MaxValue);
 
             Assert.Equal(2, result.Count);
-            Assert.Equal("test.two", result[0].Code);
-            Assert.Equal("test.one", result[1].Code);
+            Assert.Equal("test.one", result[0].Code);
+            Assert.Equal("test.two", result[1].Code);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ReadRecentAsync_ImportsAllLegacyLogsOnceAndRemovesFiles()
+    {
+        var root = CreateRoot();
+        using var loggerFactory = LoggerFactory.Create(_ => { });
+        try
+        {
+            var legacyDirectory = Path.Combine(root, "logs");
+            Directory.CreateDirectory(legacyDirectory);
+            var legacyFiles = new List<string>();
+            for (var index = 0; index < 6; index++)
+            {
+                var legacyFile = Path.Combine(legacyDirectory, $"events{index}.jsonl");
+                legacyFiles.Add(legacyFile);
+                await File.WriteAllTextAsync(legacyFile,
+                    $"{{\"timestamp\":\"2026-11-14T00:00:0{index}+00:00\",\"severity\":\"Information\",\"code\":\"legacy.event.{index}\",\"message\":\"password=old-secret\"}}\n");
+            }
+            var eventLog = new SqliteApplicationEventLog(root, loggerFactory.CreateLogger<SqliteApplicationEventLog>());
+
+            var entries = await eventLog.ReadRecentAsync();
+
+            Assert.Equal(6, entries.Count);
+            Assert.All(entries, entry => Assert.Equal("password=[redacted]", entry.Message));
+            Assert.All(legacyFiles, path => Assert.False(File.Exists(path)));
         }
         finally
         {

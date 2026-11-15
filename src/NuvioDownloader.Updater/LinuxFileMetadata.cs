@@ -19,7 +19,9 @@ internal static partial class LinuxFileMetadata
             var mode = unchecked((ushort)Marshal.ReadInt16(buffer, 28));
             var owner = unchecked((uint)Marshal.ReadInt32(buffer, 20));
             var group = unchecked((uint)Marshal.ReadInt32(buffer, 24));
-            return owner == expectedOwner && group == expectedGroup && mode == (ushort)expectedMode;
+            const ushort permissionMask = 0x0fff;
+            return owner == expectedOwner && group == expectedGroup
+                && (mode & permissionMask) == (ushort)expectedMode;
         }
         finally
         {

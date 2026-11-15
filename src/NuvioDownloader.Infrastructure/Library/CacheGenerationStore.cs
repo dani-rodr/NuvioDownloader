@@ -1,6 +1,6 @@
 using System.Text.Json;
-using System.Runtime.InteropServices;
 using System.IO;
+using Microsoft.Data.Sqlite;
 
 namespace NuvioDownloader.Infrastructure.Library;
 
@@ -15,12 +15,15 @@ public sealed class CacheGenerationStore
         "MediaStorageUnavailable", "MediaStorageMarkerMismatch"
     };
     private readonly object _sync = new();
-    private readonly string _path;
+    private readonly string _legacyPath;
+    private readonly string _databasePath;
     private CacheGenerations _current;
 
     public CacheGenerationStore(string stateRoot, string initialProfileGeneration, string initialSourceGeneration)
     {
-        _path = Path.Combine(Path.GetFullPath(stateRoot), "cache-generations.json");
+        var directory = Path.GetFullPath(stateRoot);
+        _legacyPath = Path.Combine(directory, "cache-generations.json");
+        _databasePath = Path.Combine(directory, "nuvio.db");
         _current = ReadOrInitialize(initialProfileGeneration, initialSourceGeneration);
     }
 
@@ -112,36 +115,37 @@ public sealed class CacheGenerationStore
 
     private CacheGenerations ReadOrInitialize(string profileGeneration, string sourceGeneration)
     {
-        var stateDirectory = Path.GetDirectoryName(_path)!;
+        var stateDirectory = Path.GetDirectoryName(_legacyPath)!;
         RejectPathLinks(stateDirectory);
         Directory.CreateDirectory(stateDirectory);
         RejectPathLinks(stateDirectory);
-        RejectLink(_path + ".tmp");
-        if (File.Exists(_path + ".tmp") || Directory.Exists(_path + ".tmp"))
+        var stored = ReadDatabaseState();
+        if (stored is null && (File.Exists(_legacyPath + ".tmp") || Directory.Exists(_legacyPath + ".tmp")))
         {
             throw new InvalidOperationException("A cache-generation update was interrupted. Operator recovery is required before cached account data can be used.");
         }
 
-        RejectLink(_path);
-        if (!File.Exists(_path))
+        CacheGenerations value;
+        if (stored is not null)
         {
-            var initial = new CacheGenerations(
-                SchemaVersion,
-                Guid.NewGuid().ToString("N"),
-                Guid.NewGuid().ToString("N"),
-                profileGeneration,
-                sourceGeneration);
-            WriteAtomically(initial);
-            return initial;
+            value = stored;
+        }
+        else if (File.Exists(_legacyPath))
+        {
+            RejectLink(_legacyPath);
+            var info = new FileInfo(_legacyPath);
+            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length is <= 0 or > 1024)
+                throw new InvalidOperationException("The local cache-generation state is unsafe or invalid.");
+            value = JsonSerializer.Deserialize<CacheGenerations>(File.ReadAllBytes(_legacyPath))
+                ?? throw new InvalidOperationException("The local cache-generation state is corrupt or unsupported. Refusing to reuse cached account data.");
+        }
+        else
+        {
+            value = new CacheGenerations(SchemaVersion, Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N"),
+                profileGeneration, sourceGeneration);
         }
 
-        var info = new FileInfo(_path);
-        if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > 1024)
-        {
-            throw new InvalidOperationException("The local cache-generation state is unsafe or invalid.");
-        }
-        var value = JsonSerializer.Deserialize<CacheGenerations>(File.ReadAllBytes(_path));
-        if (value is null || value.SchemaVersion is not (1 or SchemaVersion)
+        if (value.SchemaVersion is not (1 or SchemaVersion)
             || !Valid(value.ProfileGeneration) || !Valid(value.SourceGeneration)
             || !Valid(value.ConfiguredProfileGeneration) || !Valid(value.ConfiguredSourceGeneration)
             || (value.PendingRequestId is not null && (!System.Text.RegularExpressions.Regex.IsMatch(value.PendingRequestId, "^[0-9a-f]{32}$")
@@ -169,43 +173,98 @@ public sealed class CacheGenerationStore
             value = value with { SchemaVersion = SchemaVersion };
             WriteAtomically(value);
         }
+        else if (stored is null)
+        {
+            WriteAtomically(value);
+        }
+        DeleteLegacyFile();
         return value;
     }
 
     private void WriteAtomically(CacheGenerations generations)
     {
-        var temporary = _path + ".tmp";
-        if (File.Exists(temporary) || Directory.Exists(temporary))
+        using var connection = OpenDatabase();
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "INSERT INTO CacheGenerationState(Id, StateJson) VALUES (1, $state) ON CONFLICT(Id) DO UPDATE SET StateJson = excluded.StateJson;";
+        command.Parameters.AddWithValue("$state", JsonSerializer.Serialize(generations));
+        command.ExecuteNonQuery();
+        transaction.Commit();
+        SecureDatabaseFiles();
+    }
+
+    private CacheGenerations? ReadDatabaseState()
+    {
+        using var connection = OpenDatabase();
+        using (var create = connection.CreateCommand())
         {
-            throw new InvalidOperationException("A cache-generation update is already pending. Operator recovery is required.");
+            create.CommandText = "CREATE TABLE IF NOT EXISTS CacheGenerationState (Id INTEGER NOT NULL PRIMARY KEY CHECK (Id = 1), StateJson TEXT NOT NULL CHECK (length(StateJson) <= 4096));";
+            create.ExecuteNonQuery();
         }
-        var payload = JsonSerializer.SerializeToUtf8Bytes(generations);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT StateJson FROM CacheGenerationState WHERE Id = 1;";
+        var json = command.ExecuteScalar() as string;
+        SecureDatabaseFiles();
+        if (json is null) return null;
+        if (json.Length is <= 0 or > 4096)
+            throw new InvalidOperationException("The local cache-generation state is corrupt or unsupported. Refusing to reuse cached account data.");
         try
         {
-            var streamOptions = new FileStreamOptions
-            {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Share = FileShare.None,
-                BufferSize = 1024,
-                Options = FileOptions.WriteThrough
-            };
-            if (OperatingSystem.IsLinux())
-            {
-                streamOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            }
-            using (var stream = new FileStream(temporary, streamOptions))
-            {
-                stream.Write(payload);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(temporary, _path, overwrite: true);
-            FlushParentDirectory(_path);
+            return JsonSerializer.Deserialize<CacheGenerations>(json)
+                ?? throw new InvalidOperationException("The local cache-generation state is corrupt or unsupported. Refusing to reuse cached account data.");
         }
-        finally
+        catch (JsonException)
         {
-            if (File.Exists(temporary)) File.Delete(temporary);
+            throw new InvalidOperationException("The local cache-generation state is corrupt or unsupported. Refusing to reuse cached account data.");
         }
+    }
+
+    private SqliteConnection OpenDatabase()
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = _databasePath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false,
+            DefaultTimeout = 5
+        }.ToString());
+        try
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS CacheGenerationState (Id INTEGER NOT NULL PRIMARY KEY CHECK (Id = 1), StateJson TEXT NOT NULL CHECK (length(StateJson) <= 4096));";
+            command.ExecuteNonQuery();
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    private void SecureDatabaseFiles()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        foreach (var path in new[] { _databasePath, _databasePath + "-wal", _databasePath + "-shm" })
+        {
+            if (File.Exists(path))
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+
+    private void DeleteLegacyFile()
+    {
+        try
+        {
+            RejectPathLinks(Path.GetDirectoryName(_legacyPath)!);
+            RejectLink(_legacyPath);
+            if (File.Exists(_legacyPath)) File.Delete(_legacyPath);
+            if (File.Exists(_legacyPath + ".tmp")) File.Delete(_legacyPath + ".tmp");
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
     }
 
     private static bool Valid(string? value) => value is { Length: > 0 and <= 128 }
@@ -233,36 +292,6 @@ public sealed class CacheGenerationStore
         }
     }
 
-    private static void FlushParentDirectory(string path)
-    {
-        if (!OperatingSystem.IsLinux()) return;
-        var directory = Path.GetDirectoryName(path)!;
-        var descriptor = open(directory, 0x10000);
-        if (descriptor < 0)
-        {
-            throw new IOException("The cache-generation directory could not be synchronized.");
-        }
-        try
-        {
-            if (fsync(descriptor) != 0)
-            {
-                throw new IOException("The cache-generation update could not be synchronized.");
-            }
-        }
-        finally
-        {
-            close(descriptor);
-        }
-    }
-
-    [DllImport("libc", SetLastError = true, EntryPoint = "open")]
-    private static extern int open(string path, int flags);
-
-    [DllImport("libc", SetLastError = true, EntryPoint = "fsync")]
-    private static extern int fsync(int descriptor);
-
-    [DllImport("libc", SetLastError = true, EntryPoint = "close")]
-    private static extern int close(int descriptor);
 }
 
 public sealed record CacheGenerations(

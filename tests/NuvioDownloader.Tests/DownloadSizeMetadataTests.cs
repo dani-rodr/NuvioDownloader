@@ -1,4 +1,6 @@
 using System.Net;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NuvioDownloader.Core.Abstractions;
 using NuvioDownloader.Core.Downloads;
@@ -7,6 +9,7 @@ using NuvioDownloader.Core.Movies;
 using NuvioDownloader.Core.Storage;
 using NuvioDownloader.Infrastructure.Configuration;
 using NuvioDownloader.Infrastructure.Downloads;
+using NuvioDownloader.Infrastructure.Library;
 
 namespace NuvioDownloader.Tests;
 
@@ -98,16 +101,38 @@ public sealed class DownloadSizeMetadataTests
         }
     }
 
-    private static DownloadCoordinator CreateCoordinator(TestStorage storage, HttpContent content, long estimate, long maximumBytes = 1024) =>
-        new(
+    private static DownloadCoordinator CreateCoordinator(TestStorage storage, HttpContent content, long estimate, long maximumBytes = 1024)
+    {
+        var stateRoot = Path.Combine(storage.Root, "state");
+        Directory.CreateDirectory(stateRoot);
+        var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(stateRoot, "nuvio.db"), Pooling = false
+        }.ToString();
+        var generations = new CacheGenerationStore(stateRoot, "profile-test", "source-test");
+        var options = new DbContextOptionsBuilder<LibraryDbContext>().UseSqlite(connectionString).Options;
+        var contexts = new TestContextFactory(options, generations);
+        new LibraryDatabaseInitializer(contexts, Options.Create(new LibraryCheckOptions()),
+            NullLogger<LibraryDatabaseInitializer>.Instance).StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+        return new(
             new TestResolver(estimate),
             storage,
             new TestValidator(),
             new TestHttpClientFactory(new HttpClient(new TestHandler(content))),
-            Options.Create(new MediaOptions { StateRoot = Path.Combine(storage.Root, "state"), MinimumFreeSpaceBytes = 0, MaximumDownloadBytes = maximumBytes }),
+            Options.Create(new MediaOptions { StateRoot = stateRoot, MinimumFreeSpaceBytes = 0, MaximumDownloadBytes = maximumBytes }),
             new TestEventLog(),
             new NuvioDownloader.Infrastructure.Maintenance.MaintenanceGate(),
-            new AlwaysSavedLibrarySnapshotStore());
+            new AlwaysSavedLibrarySnapshotStore(), contexts);
+    }
+
+    private sealed class TestContextFactory(DbContextOptions<LibraryDbContext> options, CacheGenerationStore generations)
+        : IDbContextFactory<LibraryDbContext>
+    {
+        public LibraryDbContext CreateDbContext() => new(options, generations);
+        public Task<LibraryDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(CreateDbContext());
+    }
 
     private static async Task RunAsync(DownloadCoordinator coordinator)
     {

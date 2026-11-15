@@ -7,6 +7,7 @@ internal static class UpdaterCommand
 {
     private const int ProtocolVersion = 1;
     private const string RequestPath = "/opt/nuvio-downloader/control/inbox/update-operation.json";
+    private const string RootPath = "/opt/nuvio-downloader";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken)
@@ -17,16 +18,46 @@ internal static class UpdaterCommand
             return 0;
         }
 
+        if (args.Length == 1 && args[0] == "--create-recovery-backup")
+        {
+            try
+            {
+                await output.WriteLineAsync(await RecoveryDatabase.CreateAsync(cancellationToken));
+                return 0;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return 130; }
+            catch (Exception exception)
+            {
+                await error.WriteLineAsync($"Recovery backup failed safely ({ExceptionTypes(exception)}); do not proceed with cutover.");
+                return 5;
+            }
+        }
+
+        if (args.Length == 3 && args[0] == "--verify-recovery-db")
+        {
+            try
+            {
+                await RecoveryDatabase.VerifyAsync(args[1], args[2], cancellationToken);
+                await output.WriteLineAsync("RecoveryBackupVerified");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                await error.WriteLineAsync($"Recovery backup verification failed safely ({ExceptionTypes(exception)}).");
+                return 5;
+            }
+        }
+
         if (args.Length != 1 || args[0] != "--run")
         {
-            await error.WriteLineAsync("Usage: nuvio-downloader-updater --run");
+            await error.WriteLineAsync("Usage: nuvio-downloader-updater --run | --create-recovery-backup | --verify-recovery-db <path> <sha256>");
             return 2;
         }
 
         try
         {
             using var updateLock = UpdateProcessLock.Acquire("/opt/nuvio-downloader", enforceLinuxLayout: true);
-            var applier = new UpdateApplier("/opt/nuvio-downloader", new ProcessRunner(), TimeProvider.System);
+            var applier = new UpdateApplier(RootPath, new ProcessRunner(), TimeProvider.System);
             var recovered = await applier.RecoverAsync(cancellationToken, acquireProcessLock: false);
             if (recovered is not null)
             {
@@ -34,7 +65,35 @@ internal static class UpdaterCommand
                 return 0;
             }
 
+            var credentialRequest = await CredentialRequestReader.ReadNextAsync(
+                Path.Combine(RootPath, "control", "inbox"), enforceLinuxLayout: true, cancellationToken);
+            if (credentialRequest is not null)
+            {
+                var credentialResult = await applier.ApplyCredentialChangeAsync(credentialRequest, cancellationToken, acquireProcessLock: false);
+                await output.WriteLineAsync(JsonSerializer.Serialize(credentialResult, JsonOptions));
+                return 0;
+            }
+
             var request = await UpdaterRequestReader.ReadAsync(RequestPath, cancellationToken, enforceLinuxLayout: true);
+            var scheduled = request is null;
+            UpdaterSettings? settings = null;
+            if (scheduled)
+            {
+                settings = await UpdaterSchedule.ReadSettingsAsync(
+                    Path.Combine(RootPath, "state", "nuvio.db"), enforceLinuxLayout: true, cancellationToken);
+                var lastCheckAt = await UpdaterSchedule.ReadLastCheckAtAsync(
+                    Path.Combine(RootPath, "control", "status", "update-status.json"), cancellationToken);
+                if (!UpdaterSchedule.IsDue(lastCheckAt, settings.FrequencyMinutes, TimeProvider.System.GetUtcNow()))
+                {
+                    var probe = new RegistryProbe(RootPath, new ProcessRunner(), TimeProvider.System);
+                    await probe.RecordWaitingAsync(lastCheckAt, cancellationToken);
+                    await output.WriteLineAsync("{\"schemaVersion\":1,\"status\":\"Waiting\"}");
+                    return 0;
+                }
+
+                request = new UpdaterRequest(ProtocolVersion, Guid.NewGuid().ToString("N"), "CheckOnly",
+                    TimeProvider.System.GetUtcNow(), null);
+            }
 
             if (request is null)
             {
@@ -46,8 +105,15 @@ internal static class UpdaterCommand
             {
                 if (request.Action == "CheckOnly")
                 {
-                    var probe = new RegistryProbe("/opt/nuvio-downloader", new ProcessRunner(), TimeProvider.System);
+                    var probe = new RegistryProbe(RootPath, new ProcessRunner(), TimeProvider.System);
                     var result = await probe.CheckOnlyAsync(request, cancellationToken, acquireProcessLock: false);
+                    if (scheduled && settings is { IsValid: true, AutomaticUpdatesEnabled: true }
+                        && result.Status == "UpdateAvailable" && result.AvailableDigest is { } targetDigest)
+                    {
+                        var applyRequest = new UpdaterRequest(ProtocolVersion, Guid.NewGuid().ToString("N"),
+                            "Apply", TimeProvider.System.GetUtcNow(), targetDigest);
+                        result = await applier.ApplyAsync(applyRequest, cancellationToken, acquireProcessLock: false);
+                    }
                     await output.WriteLineAsync(JsonSerializer.Serialize(result, JsonOptions));
                     return 0;
                 }
@@ -68,7 +134,8 @@ internal static class UpdaterCommand
             }
             finally
             {
-                UpdaterRequestReader.DeleteConsumed(RequestPath);
+                if (!scheduled)
+                    UpdaterRequestReader.DeleteConsumed(RequestPath);
             }
         }
         catch (UpdaterProtocolException)
@@ -90,6 +157,19 @@ internal static class UpdaterCommand
         {
             return 130;
         }
+        catch (Exception)
+        {
+            await error.WriteLineAsync("Updater operation failed safely.");
+            return 5;
+        }
+    }
+
+    private static string ExceptionTypes(Exception exception)
+    {
+        var types = new List<string>();
+        for (var current = exception; current is not null && types.Count < 4; current = current.InnerException)
+            types.Add(current.GetType().Name);
+        return string.Join("/", types);
     }
 
 }
@@ -171,6 +251,6 @@ internal sealed record UpdaterRequest(
     DateTimeOffset CreatedAtUtc,
     string? TargetDigest);
 
-internal sealed record UpdaterResult(int SchemaVersion, string RequestId, string Status, string Message);
+internal sealed record UpdaterResult(int SchemaVersion, string RequestId, string Status, string Message, string? AvailableDigest = null);
 
 internal sealed class UpdaterProtocolException : Exception;

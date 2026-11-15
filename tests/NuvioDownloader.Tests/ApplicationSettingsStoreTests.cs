@@ -28,20 +28,20 @@ public sealed class ApplicationSettingsStoreTests
     }
 
     [Fact]
-    public async Task SaveAndReadAsync_PersistsVersionedSettings()
+    public async Task ReadAsync_ImportsLegacyExplicitOptOut()
     {
         var root = CreateRoot();
         using var loggerFactory = LoggerFactory.Create(_ => { });
         try
         {
             var store = CreateStore(root, loggerFactory);
-            var settings = new ApplicationSettings(1, true, UpdateCheckFrequency.EverySixHours);
-
-            await store.SaveAsync(settings);
+            await File.WriteAllTextAsync(Path.Combine(root, "app-settings.json"),
+                "{\"schemaVersion\":1,\"automaticUpdatesEnabled\":false,\"updateFrequency\":2}");
             var result = await store.ReadAsync();
 
             Assert.False(result.IsCorrupt);
-            Assert.Equal(settings, result.Settings);
+            Assert.False(result.Settings.AutomaticUpdatesEnabled);
+            Assert.Equal(UpdateCheckFrequency.EverySixHours, result.Settings.UpdateFrequency);
         }
         finally
         {
@@ -149,8 +149,8 @@ public sealed class ApplicationSettingsStoreTests
         }
     }
 
-    private static JsonFileApplicationSettingsStore CreateStore(string root, ILoggerFactory loggerFactory) =>
-        new(Options.Create(new MediaOptions { StateRoot = root }), loggerFactory.CreateLogger<JsonFileApplicationSettingsStore>());
+    private static LegacyApplicationSettingsImporter CreateStore(string root, ILoggerFactory loggerFactory) =>
+        new(Options.Create(new MediaOptions { StateRoot = root }), loggerFactory.CreateLogger<LegacyApplicationSettingsImporter>());
 
     private static string CreateRoot()
     {

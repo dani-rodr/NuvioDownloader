@@ -140,7 +140,7 @@ public sealed class ManagedMediaStorageTests
     }
 
     [Fact]
-    public async Task GetManagedMoviesAsync_ImportsLegacyRegistryAndKeepsRollbackProjection()
+    public async Task GetManagedMoviesAsync_ImportsLegacyRegistryAndRemovesJsonStore()
     {
         var root = CreateTestRoot();
         try
@@ -165,8 +165,7 @@ public sealed class ManagedMediaStorageTests
             var imported = await storage.GetManagedMoviesAsync();
 
             Assert.Equal(legacy, imported);
-            var projection = await File.ReadAllTextAsync(Path.Combine(state, "managed-movies.json"));
-            Assert.Contains("tt-legacy", projection, StringComparison.Ordinal);
+            Assert.False(File.Exists(Path.Combine(state, "managed-movies.json")));
             await storage.DeleteManagedMovieAsync("tt-legacy");
             Assert.False(File.Exists(path));
         }
@@ -196,7 +195,7 @@ public sealed class ManagedMediaStorageTests
     }
 
     [Fact]
-    public async Task GetManagedMoviesAsync_RepairsCorruptProjectionFromConsistentSqliteRegistry()
+    public async Task GetManagedMoviesAsync_UsesSqliteAndRemovesStaleProjection()
     {
         var root = CreateTestRoot();
         try
@@ -214,7 +213,7 @@ public sealed class ManagedMediaStorageTests
             var restored = await storage.GetManagedMoviesAsync();
 
             Assert.Equal(published.ContentId, Assert.Single(restored).ContentId);
-            Assert.Contains("tt5678901", await File.ReadAllTextAsync(Path.Combine(root, "state", "managed-movies.json")), StringComparison.Ordinal);
+            Assert.False(File.Exists(Path.Combine(root, "state", "managed-movies.json")));
         }
         finally
         {

@@ -19,7 +19,7 @@
 - [x] Validate a video stream with `ffprobe` before publishing; reject obvious non-media content types.
 - [x] Treat AIOStreams source-size metadata as an estimate; use actual HTTP Content-Length when available and reject truncated/oversized transfer bodies.
 - [x] Persist the managed-file registry and constrain delete-local to registered paths under `MEDIA_ROOT`, refusing symlink paths and changed file metadata.
-- [ ] Validate and release durable user-requested download recovery; JSON remains the rollback-readable projection while recovery state is mirrored into SQLite and can repair a corrupt projection only from a consistent recorded copy. After update/rollback, re-resolve cached sources and restart from byte zero (no byte-range continuation).
+- [ ] Validate and release durable SQLite user-requested download recovery; after update, re-resolve cached sources and restart from byte zero (no byte-range continuation).
 - [ ] Add focused tests for Nuvio response parsing/pagination, download size limits/cancellation, and redirect safety.
 - [x] Add a local run guide and smoke-test the Blazor page against the configured Nuvio account.
 - [x] Complete a manual movie download in the local test environment and verify the managed copy.
@@ -57,21 +57,15 @@
 - [x] Run `tests/test_web_authentication.py` in this WSL environment through Windows `python.exe` + `dotnet.exe`, with isolated Windows temporary state and explicitly forwarded synthetic environment.
 - [ ] Add synthetic performance measurements and Chrome browser checks; browser, responsive/accessibility, and query performance validation remain incomplete.
 - [x] Add a SQLite online-backup API and test restoring/integrity-checking an isolated backup. A production operator CLI/restore workflow remains out of scope.
-- [ ] Preserve rollback compatibility while bridging JSON application state into SQLite. Settings, managed-file registry, and download-recovery bridges have been deployed with JSON projections retained; verify old-binary writes and crash/restore compatibility before removing projections or declaring the migration complete.
-- [ ] Finish validation of the versioned SQLite application-settings store/projection bridge: deployed at schema version 2 with integrity verified; power-loss/restore and old-binary compatibility cases remain.
-- [ ] Complete validation of the managed-file registry SQLite bridge: deployed with `managed-movies.json` projection retained and focused safeguards tests; still verify crash/power-loss recovery and old-binary writes against copied production data.
-- [ ] Complete validation of the SQLite download-recovery bridge: deployed with the JSON queue projection retained; focused restart/corruption tests pass, but interruption and restore compatibility still need verification.
+- [ ] Complete the single-stage state cleanup: settings, managed-file registry, download recovery, cache generations/fences, and bounded events now use SQLite with one-time legacy imports; verify production import and restore in one coordinated cutover.
 
 ## Stable updater and remaining application state migration
 
-- [ ] Complete a deployable `NuvioDownloader.Updater` executable with a strict versioned request protocol; the current branch has check/apply request handling and partial recovery, but is not wired to production services.
-- [ ] Publish and activate the C# updater as a versioned Linux self-contained artifact alongside container pushes; CI packaging and a checksum-verifying operator installer are staged and locally smoke-tested, but there is no trusted LXC download/bootstrap/service activation path yet.
-- [ ] Finish updater safety validation: fixed-digest apply, idle drain, fresh post-restart acknowledgment, and readiness were verified in production on 2026-11-14; rollback and interrupted-transaction recovery still have fake-runner coverage only, and production-layout integration/full helper parity remain incomplete.
-- [ ] Wire the Web request/UI to the transitional Python protocol and the eventual C# updater service without allowing a manual check to apply an image; prove systemd scheduling and recovery continue when Web is unavailable.
-- [ ] Move update policy/scheduling into the web application while keeping privileged Docker and rollback operations outside the web container.
-- [ ] Finish verified, rollback-compatible SQLite state migration. Settings, managed-file registry, and download recovery bridges are deployed with legacy JSON projections retained; bounded events, update operations, and opaque cache generation/fencing remain JSON-only or schema-only. Production-copy old-binary, crash, and restore verification remains outstanding.
-- [ ] Add old-binary/restore compatibility tests and coordinated deployment runbook; do not cut over authoritative state until legacy rollback projections are proven.
-- [ ] After the rollback window, remove only superseded stores/helper code and expired artifacts; retain verified backups and the previous working image during the approved retention window.
+- [ ] Complete C# updater parity, install/activate it as the sole image updater and credential-change handler, and remove the Python image-update path during one coordinated manual cutover. Verify the restricted SQLite online recovery backup and updater credential transaction behavior before rollout.
+- [ ] Finish updater safety validation: fixed-digest apply, idle drain, fresh post-restart acknowledgment, and readiness were verified in production on 2026-11-14; rollback and interrupted-transaction recovery still have fake-runner coverage only.
+- [x] Finish the one-stage SQLite cleanup in source: remove continuous mirrors/reimports; retain bounded one-time importers and the external privileged control channel. Production cutover remains pending.
+- [ ] Add import/restore tests and a single coordinated cutover runbook; no multi-version legacy operation is required.
+- [ ] After verified cutover, remove obsolete JSON files, superseded Python image-update code/artifacts, and unused images; retain one restricted recovery bundle.
 
 ## Proxmox Docker LXC deployment
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=Check and safely update Nuvio Downloader
+Description=Check and safely update Nuvio Downloader with the C# updater
 Requires=docker.service
 After=docker.service
 
@@ -8,7 +8,7 @@ Type=oneshot
 User=root
 Group=root
 UMask=0077
-ExecStart=/usr/bin/python3 /usr/local/libexec/nuvio-downloader-update.py
+ExecStart=/usr/local/libexec/nuvio-downloader-updater --run
 TimeoutStartSec=40min
 PrivateTmp=yes
 ProtectHome=yes

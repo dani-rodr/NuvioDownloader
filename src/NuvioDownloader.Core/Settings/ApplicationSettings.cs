@@ -11,8 +11,7 @@ public enum UpdateCheckFrequency
 public sealed record ApplicationSettings(
     int SchemaVersion = 1,
     bool AutomaticUpdatesEnabled = true,
-    UpdateCheckFrequency UpdateFrequency = UpdateCheckFrequency.FifteenMinutes,
-    long ProjectionRevision = 0);
+    UpdateCheckFrequency UpdateFrequency = UpdateCheckFrequency.FifteenMinutes);
 
 public sealed record ApplicationSettingsReadResult(ApplicationSettings Settings, bool IsCorrupt, bool IsMissing = false);
 

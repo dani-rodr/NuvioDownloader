@@ -13,6 +13,7 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
     private string StatusPath => Path.Combine(ControlDirectory, "status", "update-status.json");
     private string MaintenancePath => Path.Combine(ControlDirectory, "maintenance", "maintenance-request.json");
     private string AcknowledgmentPath => Path.Combine(ControlDirectory, "ack", "maintenance-ack.json");
+    private string CredentialAcknowledgmentPath => Path.Combine(ControlDirectory, "status", "credential-cache-ack.json");
     private string TransactionPath => Path.Combine(ControlDirectory, "update-transaction.json");
     private string EnvironmentPath => Path.Combine(root, ".env");
     private string ComposePath => Path.Combine(root, "compose.lxc.yaml");
@@ -100,10 +101,103 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         return new UpdaterResult(1, request.RequestId, "Updated", "The new image passed readiness checks.");
     }
 
+    public async Task<UpdaterResult> ApplyCredentialChangeAsync(CredentialChangeRequest request,
+        CancellationToken cancellationToken, bool acquireProcessLock = true)
+    {
+        EnsureDeploymentLayout();
+        using var updateLock = acquireProcessLock ? UpdateProcessLock.Acquire(root, enforceLinuxLayout) : null;
+        if (request.Invalid)
+            return await ResolveCredentialRequestAsync(request.RequestId, "CredentialRequestInvalid",
+                "The credential request was rejected.", cancellationToken);
+        try
+        {
+            CredentialRequestReader.ValidateRequest(request, request.RequestId);
+            ValidateStorageMarkers();
+            EnsureRegularFile(EnvironmentPath, 64 * 1024);
+            if (enforceLinuxLayout && !LinuxFileMetadata.HasIdentity(EnvironmentPath, 0, 1000,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite))
+                throw new UpdaterOperationException("ConfigurationPermissionsInvalid");
+            await ComposeAsync(["config", "--quiet"], TimeSpan.FromSeconds(60), cancellationToken);
+        }
+        catch (UpdaterOperationException exception)
+        {
+            var resolvedStatus = exception.Code is "MediaStorageUnavailable" or "MediaStorageMarkerMismatch"
+                or "ConfigurationUnavailable" or "ConfigurationPermissionsInvalid"
+                ? exception.Code
+                : "ConfigurationUnavailable";
+            return await ResolveCredentialRequestAsync(request.RequestId, resolvedStatus,
+                "Credential update could not be validated.", cancellationToken);
+        }
+        catch (JsonException)
+        {
+            return await ResolveCredentialRequestAsync(request.RequestId, "CredentialRequestInvalid",
+                "The credential request was rejected.", cancellationToken);
+        }
+
+        var initialExpiry = clock.GetUtcNow() + _timeouts.Drain;
+        await WriteMaintenanceRequestAsync(request.RequestId, initialExpiry, cancellationToken, "CredentialChange");
+        await WriteStatusAsync(request.RequestId, "Draining", "Waiting for active application work to finish.", null, cancellationToken);
+        if (!await WaitForIdleAsync(request.RequestId, null, _timeouts.Drain, cancellationToken))
+        {
+            DeleteRegularFile(MaintenancePath);
+            return await ResolveCredentialRequestAsync(request.RequestId, "DeferredBusy",
+                "Application work did not become idle; no credentials were changed.", cancellationToken);
+        }
+
+        var previousEnvironment = await File.ReadAllBytesAsync(EnvironmentPath, cancellationToken);
+        var changedKeys = request.Changes!.Keys.Concat(request.Clear!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var expiry = clock.GetUtcNow() + _timeouts.RecoveryLifetime;
+        var transaction = new CredentialTransaction(1, "Credentials", request.RequestId, changedKeys, expiry, false);
+        await AtomicJsonAsync(TransactionPath, transaction, UnixFileMode.UserRead | UnixFileMode.UserWrite, cancellationToken);
+        try
+        {
+            await WriteMaintenanceRequestAsync(request.RequestId, expiry, cancellationToken, "CredentialChange");
+            await ReplaceIntegrationValuesAsync(request, cancellationToken);
+            await ComposeAsync(["config", "--quiet"], TimeSpan.FromSeconds(60), cancellationToken);
+            DeleteRegularFile(AcknowledgmentPath);
+            await ComposeAsync(["up", "-d", "--force-recreate", "--pull", "never"], TimeSpan.FromSeconds(120), cancellationToken);
+            if (!await WaitForHealthyAsync(_timeouts.Readiness, cancellationToken))
+                throw new UpdaterOperationException("ReadinessFailed");
+            var startedAt = await ReadContainerStartedAtAsync(cancellationToken);
+            if (!await WaitForIdleAsync(request.RequestId, startedAt, _timeouts.RestartAck, cancellationToken))
+                throw new UpdaterOperationException("ReadinessFailed");
+
+            await WriteCredentialAcknowledgmentAsync(request.RequestId, "CredentialsApplied", resolved: true, cancellationToken);
+            DeleteRegularFile(TransactionPath);
+            DeleteRegularFile(MaintenancePath);
+            await WriteStatusAsync(request.RequestId, "CredentialsApplied",
+                "Integration credentials were updated and the application restarted.", null, cancellationToken);
+            return new UpdaterResult(1, request.RequestId, "CredentialsApplied",
+                "Integration credentials were updated and the application restarted.");
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            if (await RestoreIntegrationValuesAsync(previousEnvironment, request.RequestId))
+            {
+                await WriteCredentialAcknowledgmentAsync(request.RequestId, "CredentialsRolledBack", resolved: true, CancellationToken.None);
+                DeleteRegularFile(TransactionPath);
+                DeleteRegularFile(MaintenancePath);
+                await WriteStatusAsync(request.RequestId, "CredentialsRolledBack",
+                    "Credential changes failed after restart; the previous configuration was restored.", null, CancellationToken.None);
+                return new UpdaterResult(1, request.RequestId, "CredentialsRolledBack",
+                    "Credential changes failed after restart; the previous configuration was restored.");
+            }
+
+            await WriteCredentialAcknowledgmentAsync(request.RequestId, "CredentialRecoveryRequired", resolved: false, CancellationToken.None);
+            await WriteStatusAsync(request.RequestId, "CredentialRecoveryRequired",
+                "Credential recovery is required; maintenance remains closed.", null, CancellationToken.None);
+            return new UpdaterResult(1, request.RequestId, "CredentialRecoveryRequired",
+                "Credential recovery is required; maintenance remains closed.");
+        }
+    }
+
     public async Task<UpdaterResult?> RecoverAsync(CancellationToken cancellationToken, bool acquireProcessLock = true)
     {
         EnsureDeploymentLayout();
         using var updateLock = acquireProcessLock ? UpdateProcessLock.Acquire(root, enforceLinuxLayout) : null;
+        var credentialTransaction = await ReadCredentialTransactionAsync(cancellationToken);
+        if (credentialTransaction is not null)
+            return await RecoverCredentialTransactionAsync(credentialTransaction, cancellationToken);
         var transaction = await ReadTransactionAsync(cancellationToken);
         if (transaction is null) return null;
         if (transaction.RecoveryExpiresAtUtc <= clock.GetUtcNow())
@@ -289,7 +383,7 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
     private Dictionary<string, string> ReadEnvironment()
     {
         EnsureRegularFile(EnvironmentPath, 64 * 1024);
-        if (enforceLinuxLayout && !LinuxFileMetadata.HasIdentity(EnvironmentPath, 0, 0, UnixFileMode.UserRead | UnixFileMode.UserWrite))
+        if (enforceLinuxLayout && !LinuxFileMetadata.HasIdentity(EnvironmentPath, 0, 1000, UnixFileMode.UserRead | UnixFileMode.UserWrite))
             throw new UpdaterOperationException("ConfigurationPermissionsInvalid");
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var line in File.ReadLines(EnvironmentPath))
@@ -309,7 +403,7 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
     {
         ValidateImageTag(tag);
         EnsureRegularFile(EnvironmentPath, 64 * 1024);
-        if (enforceLinuxLayout && !LinuxFileMetadata.HasIdentity(EnvironmentPath, 0, 0, UnixFileMode.UserRead | UnixFileMode.UserWrite))
+        if (enforceLinuxLayout && !LinuxFileMetadata.HasIdentity(EnvironmentPath, 0, 1000, UnixFileMode.UserRead | UnixFileMode.UserWrite))
             throw new UpdaterOperationException("ConfigurationPermissionsInvalid");
         var lines = await File.ReadAllLinesAsync(EnvironmentPath, cancellationToken);
         var result = new List<string>(lines.Length + 1);
@@ -324,7 +418,8 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
             else result.Add(line);
         }
         if (!replaced) result.Add("IMAGE_TAG=" + tag);
-        await AtomicWriteAsync(EnvironmentPath, System.Text.Encoding.UTF8.GetBytes(string.Join('\n', result) + "\n"), UnixFileMode.UserRead | UnixFileMode.UserWrite, cancellationToken);
+        await AtomicWriteAsync(EnvironmentPath, System.Text.Encoding.UTF8.GetBytes(string.Join('\n', result) + "\n"),
+            UnixFileMode.UserRead | UnixFileMode.UserWrite, cancellationToken, owner: 0, group: 1000);
     }
 
     private async Task DockerAsync(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellationToken)
@@ -352,9 +447,9 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         if (result.ExitCode != 0) throw new UpdaterOperationException("ComposeOperationFailed");
     }
 
-    private async Task WriteMaintenanceRequestAsync(string requestId, DateTimeOffset expiresAt, CancellationToken cancellationToken)
+    private async Task WriteMaintenanceRequestAsync(string requestId, DateTimeOffset expiresAt, CancellationToken cancellationToken, string operation = "Update")
     {
-        await AtomicJsonAsync(MaintenancePath, new { schemaVersion = 1, requestId, operation = "Update", expiresAt },
+        await AtomicJsonAsync(MaintenancePath, new { schemaVersion = 1, requestId, operation, expiresAt },
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead, cancellationToken, group: 1000);
     }
 
@@ -366,8 +461,8 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         var payload = new
         {
             schemaVersion = 1,
-            helperAvailable = status is not ("RollbackFailed" or "UpdateRecoveryRequired"),
-            credentialEditorAvailable = false,
+            helperAvailable = status is not ("RollbackFailed" or "UpdateRecoveryRequired" or "CredentialRecoveryRequired"),
+            credentialEditorAvailable = OperatingSystem.IsLinux() && File.Exists("/usr/local/libexec/nuvio-downloader-updater"),
             status,
             message,
             requestId,
@@ -389,6 +484,91 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         return transaction;
     }
 
+    private async Task<UpdaterResult> ResolveCredentialRequestAsync(string requestId, string status, string message, CancellationToken cancellationToken)
+    {
+        await WriteCredentialAcknowledgmentAsync(requestId, status, resolved: true, cancellationToken);
+        await WriteStatusAsync(requestId, status, message, null, cancellationToken);
+        return new UpdaterResult(1, requestId, status, message);
+    }
+
+    private async Task WriteCredentialAcknowledgmentAsync(string requestId, string status, bool resolved, CancellationToken cancellationToken)
+    {
+        await AtomicJsonAsync(CredentialAcknowledgmentPath,
+            new { schemaVersion = 1, requestId, status, resolved, updatedAt = clock.GetUtcNow() },
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead, cancellationToken, group: 1000);
+    }
+
+    private async Task ReplaceIntegrationValuesAsync(CredentialChangeRequest request, CancellationToken cancellationToken)
+    {
+        var changes = request.Changes!;
+        var clear = request.Clear!.ToHashSet(StringComparer.Ordinal);
+        var output = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var line in await File.ReadAllLinesAsync(EnvironmentPath, cancellationToken))
+        {
+            var separator = line.IndexOf('=');
+            var key = separator > 0 ? line[..separator] : string.Empty;
+            if (!changes.ContainsKey(key) && !clear.Contains(key)) { output.Add(line); continue; }
+            if (!seen.Add(key)) continue;
+            if (changes.TryGetValue(key, out var value)) output.Add(key + "=" + QuoteEnvironmentValue(value));
+        }
+        foreach (var (key, value) in changes)
+            if (seen.Add(key)) output.Add(key + "=" + QuoteEnvironmentValue(value));
+        await AtomicWriteAsync(EnvironmentPath, System.Text.Encoding.UTF8.GetBytes(string.Join('\n', output) + "\n"),
+            UnixFileMode.UserRead | UnixFileMode.UserWrite, cancellationToken, owner: 0, group: 1000);
+    }
+
+    private async Task<bool> RestoreIntegrationValuesAsync(byte[] previousEnvironment, string requestId)
+    {
+        try
+        {
+            await AtomicWriteAsync(EnvironmentPath, previousEnvironment, UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                CancellationToken.None, owner: 0, group: 1000);
+            await ComposeAsync(["config", "--quiet"], TimeSpan.FromSeconds(60), CancellationToken.None);
+            DeleteRegularFile(AcknowledgmentPath);
+            await ComposeAsync(["up", "-d", "--force-recreate", "--pull", "never"], TimeSpan.FromSeconds(120), CancellationToken.None);
+            if (!await WaitForHealthyAsync(_timeouts.Readiness, CancellationToken.None)) return false;
+            var startedAt = await ReadContainerStartedAtAsync(CancellationToken.None);
+            return await WaitForIdleAsync(requestId, startedAt, _timeouts.RestartAck, CancellationToken.None);
+        }
+        catch { return false; }
+    }
+
+    private async Task<CredentialTransaction?> ReadCredentialTransactionAsync(CancellationToken cancellationToken)
+    {
+        if (!File.Exists(TransactionPath)) return null;
+        var transaction = await ReadBoundedJsonAsync<CredentialTransaction>(TransactionPath, cancellationToken);
+        if (transaction?.Operation != "Credentials") return null;
+        if (transaction.SchemaVersion != 1 || !Guid.TryParseExact(transaction.RequestId, "N", out _)
+            || transaction.RecoveryExpiresAtUtc.Offset != TimeSpan.Zero || transaction.ChangedKeys.Length == 0
+            || transaction.ChangedKeys.Any(key => !CredentialRequestReader.IsAllowedKey(key)))
+            throw new UpdaterOperationException("RecoveryRequired");
+        return transaction;
+    }
+
+    private async Task<UpdaterResult> RecoverCredentialTransactionAsync(CredentialTransaction transaction, CancellationToken cancellationToken)
+    {
+        if (transaction.RecoveryExpiresAtUtc <= clock.GetUtcNow())
+        {
+            await WriteCredentialAcknowledgmentAsync(transaction.RequestId, "CredentialRecoveryRequired", false, cancellationToken);
+            await WriteStatusAsync(transaction.RequestId, "CredentialRecoveryRequired", "Credential recovery is required; maintenance remains closed.", null, cancellationToken);
+            throw new UpdaterOperationException("RecoveryRequired");
+        }
+        await WriteMaintenanceRequestAsync(transaction.RequestId, transaction.RecoveryExpiresAtUtc, cancellationToken, "CredentialChange");
+        var ack = await ReadBoundedJsonAsync<CredentialAcknowledgment>(CredentialAcknowledgmentPath, cancellationToken);
+        if (ack is { Resolved: true } && ack.RequestId == transaction.RequestId)
+        {
+            DeleteRegularFile(TransactionPath);
+            DeleteRegularFile(MaintenancePath);
+            return new UpdaterResult(1, transaction.RequestId, ack.Status, "Credential operation recovery completed.");
+        }
+        await WriteCredentialAcknowledgmentAsync(transaction.RequestId, "CredentialRecoveryRequired", false, cancellationToken);
+        await WriteStatusAsync(transaction.RequestId, "CredentialRecoveryRequired", "Credential recovery is required; maintenance remains closed.", null, cancellationToken);
+        return new UpdaterResult(1, transaction.RequestId, "CredentialRecoveryRequired", "Credential recovery is required; maintenance remains closed.");
+    }
+
+    private static string QuoteEnvironmentValue(string value) => "'" + value.Replace("'", "\\'", StringComparison.Ordinal) + "'";
+
     private async Task<T?> ReadBoundedJsonAsync<T>(string path, CancellationToken cancellationToken)
     {
         if (!File.Exists(path)) return default;
@@ -396,10 +576,11 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         if (enforceLinuxLayout)
         {
             var statusFile = string.Equals(path, StatusPath, StringComparison.Ordinal);
+            var credentialAck = string.Equals(path, CredentialAcknowledgmentPath, StringComparison.Ordinal);
             var acknowledgment = string.Equals(path, AcknowledgmentPath, StringComparison.Ordinal);
             var expectedOwner = acknowledgment ? 1000U : 0U;
-            var expectedGroup = statusFile || acknowledgment ? 1000U : 0U;
-            var expectedMode = statusFile
+            var expectedGroup = statusFile || acknowledgment || credentialAck ? 1000U : 0U;
+            var expectedMode = statusFile || credentialAck
                 ? UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead
                 : acknowledgment
                     ? UnixFileMode.UserRead | UnixFileMode.UserWrite
@@ -510,6 +691,8 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
     private sealed record AvailableStatus(int SchemaVersion, string Status, string? AvailableDigest, DateTimeOffset? UpdatedAt);
     private sealed record MaintenanceAcknowledgment(int SchemaVersion, string RequestId, string State, int ActiveOperations, DateTimeOffset? UpdatedAt);
     private sealed record UpdateTransaction(int SchemaVersion, string RequestId, string PreviousTag, string NewTag, DateTimeOffset RecoveryExpiresAtUtc);
+    private sealed record CredentialTransaction(int SchemaVersion, string Operation, string RequestId, string[] ChangedKeys, DateTimeOffset RecoveryExpiresAtUtc, bool RecoveryRequired);
+    private sealed record CredentialAcknowledgment(int SchemaVersion, string RequestId, string Status, bool Resolved, DateTimeOffset UpdatedAt);
 }
 
 internal sealed record UpdaterTimeouts(TimeSpan Drain, TimeSpan RecoveryLifetime, TimeSpan Readiness,

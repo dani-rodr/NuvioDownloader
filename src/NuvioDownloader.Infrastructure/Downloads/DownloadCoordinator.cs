@@ -22,7 +22,7 @@ public sealed class DownloadCoordinator(
     IApplicationEventLog eventLog,
     IMaintenanceGate maintenanceGate,
     ILibrarySnapshotStore librarySnapshots,
-    IDbContextFactory<LibraryDbContext>? databaseContexts = null) : BackgroundService, IDownloadCoordinator
+    IDbContextFactory<LibraryDbContext> databaseContexts) : BackgroundService, IDownloadCoordinator
 {
     public const string HttpClientName = "download";
     private const long ProgressUpdateIntervalBytes = 2 * 1024 * 1024;

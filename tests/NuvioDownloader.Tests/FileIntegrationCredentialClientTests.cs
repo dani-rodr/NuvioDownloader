@@ -23,9 +23,20 @@ public sealed class FileIntegrationCredentialClientTests
             Assert.Equal("CredentialChange", document.RootElement.GetProperty("operation").GetString());
             Assert.Equal("sentinel-secret", document.RootElement.GetProperty("changes").GetProperty("NUVIO_PASSWORD").GetString());
             Assert.Equal("JELLYFIN_API_KEY", document.RootElement.GetProperty("clear")[0].GetString());
-            var generations = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(root, "cache-generations.json")));
-            Assert.NotEqual("profile-v1", generations.RootElement.GetProperty("ProfileGeneration").GetString());
-            Assert.DoesNotContain("sentinel-secret", await File.ReadAllTextAsync(Path.Combine(root, "cache-generations.json")));
+            await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(root, "nuvio.db"), Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly
+            }.ToString()))
+            {
+                await connection.OpenAsync();
+                await using var command = connection.CreateCommand();
+                command.CommandText = "SELECT StateJson FROM CacheGenerationState WHERE Id = 1;";
+                var state = (string)(await command.ExecuteScalarAsync())!;
+                using var generations = JsonDocument.Parse(state);
+                Assert.NotEqual("profile-v1", generations.RootElement.GetProperty("ProfileGeneration").GetString());
+                Assert.DoesNotContain("sentinel-secret", state);
+            }
+            Assert.False(File.Exists(Path.Combine(root, "cache-generations.json")));
             if (OperatingSystem.IsLinux())
             {
                 Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
@@ -33,6 +44,7 @@ public sealed class FileIntegrationCredentialClientTests
         }
         finally
         {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             Directory.Delete(root, recursive: true);
         }
     }
@@ -49,7 +61,7 @@ public sealed class FileIntegrationCredentialClientTests
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 client.SubmitAsync(new Dictionary<string, string> { [key] = value }, []));
             Assert.Single(Directory.EnumerateFiles(root));
-            Assert.True(File.Exists(Path.Combine(root, "cache-generations.json")));
+            Assert.True(File.Exists(Path.Combine(root, "nuvio.db")));
         }
         finally
         {

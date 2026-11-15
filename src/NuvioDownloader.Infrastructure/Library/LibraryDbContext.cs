@@ -257,8 +257,6 @@ internal sealed class ApplicationSettingsRow
     public int SchemaVersion { get; set; } = 1;
     public bool AutomaticUpdatesEnabled { get; set; }
     public string UpdateFrequency { get; set; } = "FifteenMinutes";
-    public long ProjectionRevision { get; set; }
-    public bool ProjectionDirty { get; set; }
 }
 
 internal sealed class ManagedMovieRegistryRow

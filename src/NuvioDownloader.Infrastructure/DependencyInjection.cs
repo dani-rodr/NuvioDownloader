@@ -98,10 +98,10 @@ public static class DependencyInjection
         services.AddSingleton<IManagedMovieStorage, ManagedMediaStorage>();
         services.AddSingleton<IVideoFileValidator, FfprobeVideoFileValidator>();
         services.AddSingleton<IMaintenanceGate>(_ => new MaintenanceGate(startClosed: true));
-        services.AddSingleton<IApplicationEventLog>(provider => new JsonlApplicationEventLog(
+        services.AddSingleton<IApplicationEventLog>(provider => new SqliteApplicationEventLog(
             configuration["APP_STATE_DIR"] ?? "./data/state",
-            provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<JsonlApplicationEventLog>>()));
-        services.AddSingleton<JsonFileApplicationSettingsStore>();
+            provider.GetRequiredService<Microsoft.Extensions.Logging.ILogger<SqliteApplicationEventLog>>()));
+        services.AddSingleton<LegacyApplicationSettingsImporter>();
         services.AddSingleton<IApplicationSettingsStore, SqliteApplicationSettingsStore>();
         services.AddSingleton<IUpdateControlClient, FileUpdateControlClient>();
         services.AddSingleton<IIntegrationCredentialClient, FileIntegrationCredentialClient>();
@@ -119,7 +119,7 @@ public static class DependencyInjection
         services.AddSingleton<ILibraryCheckPreferencesStore, SqliteLibraryCheckPreferencesStore>();
         services.AddSingleton(TimeProvider.System);
         services.AddHostedService<LibraryDatabaseInitializer>();
-        services.AddHostedService<ApplicationSettingsProjectionInitializer>();
+        services.AddHostedService<ApplicationStateInitializer>();
         services.AddHostedService<CredentialCacheAcknowledgmentWorker>();
         services.AddHostedService<LibraryCheckWorker>();
         services.AddSingleton<InitialSourceEstimateScanner>();

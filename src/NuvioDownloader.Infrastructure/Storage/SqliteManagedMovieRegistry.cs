@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -27,42 +26,25 @@ public sealed class SqliteManagedMovieRegistry(IDbContextFactory<LibraryDbContex
             await using var db = await contexts.CreateDbContextAsync(cancellationToken);
             var rows = await db.ManagedMovieRegistry.AsNoTracking().OrderBy(row => row.SortOrder).ToArrayAsync(cancellationToken);
             var marker = await db.LegacyStateImports.AsNoTracking().SingleOrDefaultAsync(row => row.Component == Component, cancellationToken);
-            var projection = await ReadProjectionAsync(cancellationToken);
-
-            if (!projection.Exists)
+            if (marker is null)
             {
-                if (rows.Length == 0 && marker is null) return [];
-                if (marker is null || marker.ImportedRecords != rows.Length)
-                    throw new InvalidDataException("Managed-file registry recovery state is ambiguous; refusing to assume the registry is empty.");
-                var current = rows.Select(ToMovie).ToArray();
-                await WriteAsyncCoreAsync(db, current, cancellationToken);
-                return current;
+                if (rows.Length != 0)
+                    throw new InvalidDataException("Managed-file registry initialization is inconsistent; refusing to assume the registry is empty.");
+                var projection = await ReadProjectionAsync(cancellationToken);
+                if (projection.Invalid)
+                    throw new InvalidDataException("The legacy managed-file registry is corrupt; refusing to assume it is empty.");
+                var imported = projection.Records ?? [];
+                await ReplaceDatabaseAsync(db, imported, cancellationToken);
+                DeleteLegacyProjection();
+                return imported;
             }
 
-            if (projection.Invalid)
-            {
-                if (marker is null || marker.ImportedRecords != rows.Length)
-                    throw new InvalidDataException("The managed-file registry is corrupt and recovery state is ambiguous; refusing to assume the registry is empty.");
-                var current = rows.Select(ToMovie).ToArray();
-                await WriteAsyncCoreAsync(db, current, cancellationToken);
-                return current;
-            }
-
-            var digest = Convert.ToHexStringLower(SHA256.HashData(projection.Bytes!));
-            var projectedRecords = projection.Records!;
-            var matchesDatabase = marker is not null
-                && string.Equals(marker.SourceSha256, digest, StringComparison.Ordinal)
-                && marker.ImportedRecords == projectedRecords.Count
-                && rows.Length == projectedRecords.Count
-                && RowsMatch(rows, projectedRecords);
-
-            if (!matchesDatabase)
-            {
-                await ReplaceDatabaseFromProjectionAsync(db, projectedRecords, digest, cancellationToken);
-                return projectedRecords;
-            }
-
-            return rows.Select(ToMovie).ToArray();
+            var current = rows.Select(ToMovie).ToArray();
+            if (marker.ImportedRecords != current.Length)
+                throw new InvalidDataException("Managed-file registry import metadata does not match the SQLite records.");
+            ValidateRecords(current);
+            DeleteLegacyProjection();
+            return current;
         }
         finally
         {
@@ -76,6 +58,18 @@ public sealed class SqliteManagedMovieRegistry(IDbContextFactory<LibraryDbContex
         try
         {
             await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+            var marker = await db.LegacyStateImports.AsNoTracking().SingleOrDefaultAsync(
+                row => row.Component == Component, cancellationToken);
+            if (marker is null)
+            {
+                if (await db.ManagedMovieRegistry.AnyAsync(cancellationToken))
+                    throw new InvalidDataException("Managed-file registry initialization is inconsistent; refusing to overwrite unmarked rows.");
+                var projection = await ReadProjectionAsync(cancellationToken);
+                if (projection.Invalid)
+                    throw new InvalidDataException("The legacy managed-file registry is corrupt; refusing to assume it is empty.");
+                await ReplaceDatabaseAsync(db, projection.Records ?? [], cancellationToken);
+                DeleteLegacyProjection();
+            }
             await WriteAsyncCoreAsync(db, records, cancellationToken);
         }
         finally
@@ -91,17 +85,14 @@ public sealed class SqliteManagedMovieRegistry(IDbContextFactory<LibraryDbContex
         var bytes = JsonSerializer.SerializeToUtf8Bytes(normalized, JsonOptions);
         if (bytes.Length is <= 0 or > MaximumProjectionBytes)
             throw new InvalidDataException("The managed-file registry exceeds its storage limit.");
-        var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
-
-        // Write the old-binary-readable projection first. If the database transaction is
-        // interrupted, its stored hash will differ and the next reader imports this version.
-        await WriteProjectionFileAsync(bytes, cancellationToken);
-        await ReplaceDatabaseFromProjectionAsync(db, normalized, digest, cancellationToken);
+        await ReplaceDatabaseAsync(db, normalized, cancellationToken);
     }
 
-    private async Task ReplaceDatabaseFromProjectionAsync(LibraryDbContext db, IReadOnlyList<ManagedMovieFile> records,
-        string digest, CancellationToken cancellationToken)
+    private async Task ReplaceDatabaseAsync(LibraryDbContext db, IReadOnlyList<ManagedMovieFile> records,
+        CancellationToken cancellationToken)
     {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(records, JsonOptions);
+        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await db.ManagedMovieRegistry.ExecuteDeleteAsync(cancellationToken);
         db.ManagedMovieRegistry.AddRange(records.Select((movie, index) => ToRow(movie, index)));
@@ -158,33 +149,19 @@ public sealed class SqliteManagedMovieRegistry(IDbContextFactory<LibraryDbContex
         }
     }
 
-    private async Task WriteProjectionFileAsync(byte[] bytes, CancellationToken cancellationToken)
+    private void DeleteLegacyProjection()
     {
-        if (bytes.Length > MaximumProjectionBytes) throw new InvalidDataException("The managed-file registry exceeds its storage limit.");
-        var temporary = Path.Combine(StateRoot, $".managed-movies-{Guid.NewGuid():N}.tmp");
         try
         {
-            var streamOptions = new FileStreamOptions
-            {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Share = FileShare.None,
-                Options = FileOptions.Asynchronous | FileOptions.WriteThrough
-            };
-            if (OperatingSystem.IsLinux()) streamOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            await using (var stream = new FileStream(temporary, streamOptions))
-            {
-                await stream.WriteAsync(bytes, cancellationToken);
-                await stream.FlushAsync(cancellationToken);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(temporary, ProjectionPath, overwrite: true);
-            if (OperatingSystem.IsLinux()) JsonFileApplicationSettingsStore.SettingsDirectoryDurability.Sync(StateRoot);
+            var directory = new DirectoryInfo(StateRoot);
+            if (!directory.Exists || directory.LinkTarget is not null || (directory.Attributes & FileAttributes.ReparsePoint) != 0)
+                return;
+            var info = new FileInfo(ProjectionPath);
+            if (info.Exists && info.LinkTarget is null && (info.Attributes & FileAttributes.ReparsePoint) == 0)
+                info.Delete();
         }
-        finally
-        {
-            if (File.Exists(temporary)) File.Delete(temporary);
-        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private void ValidateRecords(IReadOnlyList<ManagedMovieFile> records)
@@ -215,21 +192,6 @@ public sealed class SqliteManagedMovieRegistry(IDbContextFactory<LibraryDbContex
                     OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                 throw new InvalidDataException("The managed-file registry contains a path outside the configured media root.");
         }
-    }
-
-    private static bool RowsMatch(IReadOnlyList<ManagedMovieRegistryRow> rows, IReadOnlyList<ManagedMovieFile> movies)
-    {
-        for (var index = 0; index < rows.Count; index++)
-        {
-            var row = rows[index];
-            var movie = movies[index];
-            if (!string.Equals(row.ContentId, movie.ContentId, StringComparison.OrdinalIgnoreCase)
-                || row.Title != movie.Title || row.FileName != movie.FileName || row.FullPath != movie.FullPath
-                || row.SizeBytes != movie.SizeBytes || row.DownloadedAt != movie.DownloadedAt
-                || row.LastWriteTimeUtc != movie.LastWriteTimeUtc || row.SortOrder != index)
-                return false;
-        }
-        return true;
     }
 
     private static ManagedMovieRegistryRow ToRow(ManagedMovieFile movie, int index) => new()

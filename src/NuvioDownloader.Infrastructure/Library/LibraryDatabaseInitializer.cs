@@ -190,7 +190,7 @@ public sealed class LibraryDatabaseInitializer(
     private static async Task EnsureFreshDatabaseAsync(System.Data.Common.DbConnection connection, CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';";
+        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'CacheGenerationState';";
         if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) != 0)
         {
             throw new InvalidOperationException("The application database has an unknown schema without a version marker. Refusing to modify it.");

@@ -14,17 +14,30 @@ public sealed class RegistryProbeTests
         var tokenPath = Path.Combine(control, "ghcr-read-token");
         await File.WriteAllTextAsync(tokenPath, "synthetic-token");
         if (OperatingSystem.IsLinux()) File.SetUnixFileMode(tokenPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        var oldDigest = new string('b', 64);
+        var newDigest = new string('a', 64);
+        var oldPinnedImagePulled = false;
         var runner = new FakeRunner
         {
-            Handler = args => args switch
+            Handler = args =>
             {
-                ["login", "ghcr.io", "--username", "dani-rodr", "--password-stdin"] => new ProcessResult(0, ""),
-                ["pull", "ghcr.io/dani-rodr/nuviodownloader:latest"] => new ProcessResult(0, ""),
-                ["image", "inspect", "ghcr.io/dani-rodr/nuviodownloader:latest", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"] =>
-                    new ProcessResult(0, "ghcr.io/dani-rodr/nuviodownloader@sha256:" + new string('a', 64) + "\n"),
-                ["inspect", "--format", "{{.Image}}", "nuvio-downloader"] => new ProcessResult(0, "sha256:old-image\n"),
-                ["image", "inspect", "ghcr.io/dani-rodr/nuviodownloader:latest", "--format", "{{.Id}}"] => new ProcessResult(0, "sha256:new-image\n"),
-                _ => throw new Xunit.Sdk.XunitException("Unexpected docker invocation.")
+                if (args.SequenceEqual(["login", "ghcr.io", "--username", "dani-rodr", "--password-stdin"])) return new ProcessResult(0, "");
+                if (args.SequenceEqual(["inspect", "--format", "{{.Image}}", "nuvio-downloader"])) return new ProcessResult(0, "sha256:old-image\n");
+                if (args.SequenceEqual(["image", "inspect", "sha256:old-image", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"])) return new ProcessResult(0, "");
+                if (args.SequenceEqual(["inspect", "--format", "{{.Config.Image}}", "nuvio-downloader"])) return new ProcessResult(0, $"ghcr.io/dani-rodr/nuviodownloader:latest@sha256:{oldDigest}\n");
+                if (args.SequenceEqual(["image", "inspect", $"ghcr.io/dani-rodr/nuviodownloader:latest@sha256:{oldDigest}", "--format", "{{.Id}}"]))
+                    return oldPinnedImagePulled ? new ProcessResult(0, "sha256:old-image\n") : new ProcessResult(1, "");
+                if (args.SequenceEqual(["pull", $"ghcr.io/dani-rodr/nuviodownloader:latest@sha256:{oldDigest}"]))
+                {
+                    oldPinnedImagePulled = true;
+                    return new ProcessResult(0, "");
+                }
+                if (args.SequenceEqual(["pull", "ghcr.io/dani-rodr/nuviodownloader:latest"])) return new ProcessResult(0, "");
+                if (args.SequenceEqual(["image", "inspect", "ghcr.io/dani-rodr/nuviodownloader:latest", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"])) return new ProcessResult(0, $"ghcr.io/dani-rodr/nuviodownloader@sha256:{newDigest}\n");
+                if (args.SequenceEqual(["image", "inspect", "ghcr.io/dani-rodr/nuviodownloader:latest", "--format", "{{.Id}}"])) return new ProcessResult(0, "sha256:new-image\n");
+                if (args.SequenceEqual(["pull", $"ghcr.io/dani-rodr/nuviodownloader@sha256:{oldDigest}"])) return new ProcessResult(0, "");
+                if (args.SequenceEqual(["image", "inspect", $"ghcr.io/dani-rodr/nuviodownloader@sha256:{oldDigest}", "--format", "{{.Id}}"])) return new ProcessResult(0, "sha256:old-image\n");
+                throw new Xunit.Sdk.XunitException("Unexpected docker invocation.");
             }
         };
         try
@@ -33,7 +46,7 @@ public sealed class RegistryProbeTests
             var result = await probe.CheckOnlyAsync(new UpdaterRequest(1, Guid.NewGuid().ToString("N"), "CheckOnly", DateTimeOffset.UtcNow, null), CancellationToken.None);
 
             Assert.Equal("UpdateAvailable", result.Status);
-            Assert.Equal(5, runner.Calls.Count);
+            Assert.Equal(12, runner.Calls.Count);
             Assert.DoesNotContain(runner.Calls, call => call.Contains("compose", StringComparer.Ordinal));
             var status = await File.ReadAllTextAsync(Path.Combine(control, "status", "update-status.json"));
             Assert.Contains("UpdateAvailable", status, StringComparison.Ordinal);

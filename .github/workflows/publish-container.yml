@@ -71,14 +71,11 @@ jobs:
       - name: Build the web app
         run: dotnet build src/NuvioDownloader.Web/NuvioDownloader.Web.csproj --configuration Release
 
-      - name: Test the LXC updater helper
-        run: python3 -m unittest tests/test_lxc_update_helper.py
-
       - name: Test application authentication endpoints
         run: python3 -m unittest tests/test_web_authentication.py
 
       - name: Check updater installer shell syntax
-        run: sh -n ops/lxc/install-update-helper.sh ops/lxc/install-updater-binary.sh ops/lxc/provision-ghcr-read-credential.sh
+        run: sh -n ops/lxc/install-csharp-updater.sh ops/lxc/provision-ghcr-read-credential.sh
 
   publish:
     if: github.event_name != 'pull_request' && (github.event_name != 'push' || needs.image-changes.outputs.image == 'true')
@@ -145,6 +142,7 @@ jobs:
           --runtime linux-x64
           --self-contained true
           -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
           --output artifacts/updater
           -p:UseAppHost=true
           -p:AssemblyName=nuvio-downloader-updater

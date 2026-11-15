@@ -93,6 +93,14 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
     private const string Image = "ghcr.io/dani-rodr/nuviodownloader";
     private string TokenPath => Path.Combine(root, "control", "ghcr-read-token");
     private string StatusPath => Path.Combine(root, "control", "status", "update-status.json");
+    private bool CredentialEditorAvailable => OperatingSystem.IsLinux()
+        && File.Exists("/usr/local/libexec/nuvio-downloader-updater");
+
+    public async Task RecordWaitingAsync(DateTimeOffset? lastCheckAt, CancellationToken cancellationToken)
+    {
+        EnsureSecureLayout();
+        await WriteStatusAsync("", "Waiting", "Waiting for the next scheduled check.", "", cancellationToken, lastCheckAt);
+    }
 
     public async Task<UpdaterResult> CheckOnlyAsync(UpdaterRequest request, CancellationToken cancellationToken, bool acquireProcessLock = true)
     {
@@ -104,18 +112,30 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
             token, TimeSpan.FromSeconds(30), cancellationToken);
         if (login.ExitCode != 0) throw new UpdaterOperationException("RegistryAuthenticationFailed");
 
+        var runningId = (await RunCaptureAsync(["inspect", "--format", "{{.Image}}", "nuvio-downloader"], cancellationToken)).Trim();
+        var runningDigest = await ReadRunningDigestAsync(runningId, cancellationToken);
         var pull = await runner.RunAsync("docker", ["pull", Image + ":latest"], null, TimeSpan.FromSeconds(180), cancellationToken);
         if (pull.ExitCode != 0) throw new UpdaterOperationException("DockerOperationFailed");
         var digestOutput = await RunCaptureAsync(["image", "inspect", Image + ":latest", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"], cancellationToken);
         var digest = ParseDigest(digestOutput);
-        var runningId = (await RunCaptureAsync(["inspect", "--format", "{{.Image}}", "nuvio-downloader"], cancellationToken)).Trim();
         var latestId = (await RunCaptureAsync(["image", "inspect", Image + ":latest", "--format", "{{.Id}}"], cancellationToken)).Trim();
         var status = string.Equals(runningId, latestId, StringComparison.Ordinal)
             ? "UpToDate"
             : "UpdateAvailable";
+        if (status == "UpdateAvailable")
+        {
+            var rollbackReference = Image + "@" + runningDigest;
+            var rollbackPull = await runner.RunAsync("docker", ["pull", rollbackReference], null,
+                TimeSpan.FromSeconds(180), cancellationToken);
+            if (rollbackPull.ExitCode != 0)
+                throw new UpdaterOperationException("RollbackReferenceUnavailable");
+            var rollbackId = (await RunCaptureAsync(["image", "inspect", rollbackReference, "--format", "{{.Id}}"], cancellationToken)).Trim();
+            if (!string.Equals(rollbackId, runningId, StringComparison.Ordinal))
+                throw new UpdaterOperationException("RollbackReferenceUnavailable");
+        }
         var message = status == "UpToDate" ? "The installed image is current." : "A newer image is available.";
-        await WriteStatusAsync(request.RequestId, status, message, digest, cancellationToken);
-        return new UpdaterResult(1, request.RequestId, status, message);
+        await WriteStatusAsync(request.RequestId, status, message, digest, cancellationToken, clock.GetUtcNow());
+        return new UpdaterResult(1, request.RequestId, status, message, digest);
     }
 
     private async Task<string> RunCaptureAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
@@ -123,6 +143,37 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
         var result = await runner.RunAsync("docker", arguments, null, TimeSpan.FromSeconds(60), cancellationToken);
         if (result.ExitCode != 0) throw new UpdaterOperationException("DockerOperationFailed");
         return result.StandardOutput;
+    }
+
+    private async Task<string> ReadRunningDigestAsync(string runningId, CancellationToken cancellationToken)
+    {
+        var digests = await RunCaptureAsync(["image", "inspect", runningId, "--format", "{{range .RepoDigests}}{{println .}}{{end}}"], cancellationToken);
+        try { return ParseDigest(digests); }
+        catch (UpdaterOperationException exception) when (exception.Code == "ImageDigestUnavailable")
+        {
+            var configuredReference = (await RunCaptureAsync(["inspect", "--format", "{{.Config.Image}}", "nuvio-downloader"], cancellationToken)).Trim();
+            var prefix = Image + ":latest@sha256:";
+            if (!configuredReference.StartsWith(prefix, StringComparison.Ordinal)
+                || configuredReference.Length != prefix.Length + 64
+                || configuredReference.AsSpan(prefix.Length).IndexOfAnyExcept("0123456789abcdef") >= 0)
+                throw new UpdaterOperationException("RollbackReferenceUnavailable");
+            string configuredId;
+            try
+            {
+                configuredId = (await RunCaptureAsync(["image", "inspect", configuredReference, "--format", "{{.Id}}"], cancellationToken)).Trim();
+            }
+            catch (UpdaterOperationException inspectFailure) when (inspectFailure.Code == "DockerOperationFailed")
+            {
+                var restorePull = await runner.RunAsync("docker", ["pull", configuredReference], null,
+                    TimeSpan.FromSeconds(180), cancellationToken);
+                if (restorePull.ExitCode != 0)
+                    throw new UpdaterOperationException("RollbackReferenceUnavailable");
+                configuredId = (await RunCaptureAsync(["image", "inspect", configuredReference, "--format", "{{.Id}}"], cancellationToken)).Trim();
+            }
+            if (!string.Equals(configuredId, runningId, StringComparison.Ordinal))
+                throw new UpdaterOperationException("RollbackReferenceUnavailable");
+            return "sha256:" + configuredReference[prefix.Length..];
+        }
     }
 
     private async Task<string> ReadRegistryTokenAsync(CancellationToken cancellationToken)
@@ -177,7 +228,8 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
         throw new UpdaterOperationException("ImageDigestUnavailable");
     }
 
-    private async Task WriteStatusAsync(string requestId, string status, string message, string digest, CancellationToken cancellationToken)
+    private async Task WriteStatusAsync(string requestId, string status, string message, string digest,
+        CancellationToken cancellationToken, DateTimeOffset? lastCheckAt = null)
     {
         var directory = Path.GetDirectoryName(StatusPath)!;
         Directory.CreateDirectory(directory);
@@ -186,12 +238,12 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
         {
             schemaVersion = 1,
             helperAvailable = true,
-            credentialEditorAvailable = false,
+            credentialEditorAvailable = CredentialEditorAvailable,
             status,
             message,
             requestId,
             availableDigest = digest,
-            lastCheckAt = clock.GetUtcNow(),
+            lastCheckAt,
             updatedAt = clock.GetUtcNow()
         };
         try
