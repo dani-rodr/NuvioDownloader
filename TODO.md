@@ -97,6 +97,7 @@
 - [x] Complete the explicitly approved coordinated Jellyfin configuration rollout through the restricted updater; verify app readiness, applied schema migration, zero active operations, released maintenance gate, and re-enabled updater timer. A valid Jellyfin API key is still needed to verify successful sync.
 - [x] Refresh the movie list with Nuvio Watch Progress-sized rows, Nuvio/Metahub poster URLs, Queue/source statuses, independent sync controls, and visible Jellyfin scan progress.
 - [x] Deploy managed-registry-only deletion for Jellyfin-visible movies: exact relative-path association, file/sidecar or dedicated-folder preview, fail-closed storage/path guards, and local deletion followed by a separate Jellyfin scan. Focused race/symlink tests pass; never use a Jellyfin item-delete request or perform real deletion tests.
+- [x] Suppress locally deleted Jellyfin items in the app until a complete snapshot confirms absence, and render completed-file sizes in the shared “Download size” row; preserve Nuvio-saved rows and verify suppression persistence/clearing with tests.
 
 ## Optional playback/deployment checks (no app integrations)
 

@@ -225,12 +225,10 @@
                                     @if (item.IsDownloaded)
                                     {
                                         <span class="status-badge status-ready">Downloaded</span>
-                                        @if (item.ManagedFile?.IsPresent == true) { <span class="muted small">@FormatBytes(item.ManagedFile.SizeBytes)</span> }
                                     }
                                     else if (item.ManagedFile is not null)
                                     {
                                         <span class="status-badge @(item.ManagedFile.IsPresent ? "status-ready" : "status-error")">@(item.ManagedFile.IsPresent ? "Downloaded" : "Missing file")</span>
-                                        <span class="muted small">@FormatBytes(item.ManagedFile.SizeBytes)</span>
                                     }
                                     else
                                     {
@@ -266,11 +264,15 @@
                         {
                             <p class="movie-description">@item.Movie.Description</p>
                         }
-                        @if (item.IsSaved && !item.IsDownloaded)
+                        @if (item.IsSaved && (item.ManagedFile is { IsPresent: true } || !item.IsDownloaded))
                         {
                             <div class="movie-download-size">
                                 <span class="metric-label">Download size</span>
-                                @if (_previewing.Contains(item.Movie.ContentId) || _initialSizeChecks.TryGetValue(item.Movie.ContentId, out var initialCheck) && initialCheck.Status == InitialSourceCheckStatus.Checking)
+                                @if (item.ManagedFile is { IsPresent: true } managedFile)
+                                {
+                                    <strong>@FormatBytes(managedFile.SizeBytes)</strong>
+                                }
+                                else if (_previewing.Contains(item.Movie.ContentId) || _initialSizeChecks.TryGetValue(item.Movie.ContentId, out var initialCheck) && initialCheck.Status == InitialSourceCheckStatus.Checking)
                                 {
                                     <span class="muted small">Checking source…</span>
                                 }
@@ -745,6 +747,15 @@
             _jobs = Downloads.GetJobs();
             if (isDelete && result.SucceededContentIds.Count > 0)
             {
+                foreach (var contentId in result.SucceededContentIds)
+                {
+                    var deleted = _movies.FirstOrDefault(item => item.Movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase));
+                    if (deleted?.IsInJellyfin == true && deleted.JellyfinItemId is not null)
+                    {
+                        try { await Jellyfin.MarkLocallyDeletedAsync(deleted.JellyfinItemId, _lifetime.Token); }
+                        catch { _batchErrors.Add($"{deleted.Movie.Title}: local deletion succeeded, but Jellyfin suppression could not be saved. Refresh Jellyfin after checking the local file."); }
+                    }
+                }
                 _syncingJellyfin = true;
                 _jellyfinSyncMessage = "Files deleted; refreshing Jellyfin library…";
                 _batchMessage += " Refreshing Jellyfin library…";
@@ -902,6 +913,11 @@
                 _syncingJellyfin = true;
                 _jellyfinSyncMessage = "Files deleted; refreshing Jellyfin library…";
                 _batchMessage = "Movie files deleted. Refreshing Jellyfin library…";
+                if (target.JellyfinItemId is not null)
+                {
+                    try { await Jellyfin.MarkLocallyDeletedAsync(target.JellyfinItemId, _lifetime.Token); }
+                    catch { _batchMessage = "Movie files deleted, but the stale Jellyfin entry could not be suppressed. Refresh Jellyfin after checking local storage."; }
+                }
                 await RefreshAsync();
                 var scan = await Jellyfin.ScanAndSyncAsync(_lifetime.Token);
                 _batchMessage = scan.Succeeded

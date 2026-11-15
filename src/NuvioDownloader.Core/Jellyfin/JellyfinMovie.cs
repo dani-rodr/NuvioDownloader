@@ -56,6 +56,7 @@ public interface IJellyfinLibrary
     Task<JellyfinSyncStatus> GetStatusAsync(CancellationToken cancellationToken = default);
     Task<JellyfinSyncResult> SyncAsync(CancellationToken cancellationToken = default);
     Task<JellyfinSyncResult> ScanAndSyncAsync(CancellationToken cancellationToken = default);
+    Task MarkLocallyDeletedAsync(string itemId, CancellationToken cancellationToken = default);
     Task<JellyfinConnectionResult> TestConnectionAsync(CancellationToken cancellationToken = default);
     Task NotifyMovieCreatedAsync(string managedPath, CancellationToken cancellationToken = default);
     Task<JellyfinImageResult?> GetPrimaryImageAsync(string itemId, CancellationToken cancellationToken = default);

@@ -91,6 +91,62 @@ public sealed class JellyfinLibraryClientTests
         }
     }
 
+    [Fact]
+    public async Task LocalDeletionSuppression_SurvivesReloadWhileItemRemainsAndClearsAfterCompleteAbsence()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "nuvio-jellyfin-suppression-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(root, "nuvio.db"), Pooling = false
+            }.ToString();
+            var dbOptions = new DbContextOptionsBuilder<LibraryDbContext>().UseSqlite(connectionString).Options;
+            var generations = new CacheGenerationStore(root, "profile", "sources");
+            var contexts = new ContextFactory(dbOptions, generations);
+            await new LibraryDatabaseInitializer(contexts, Options.Create(new LibraryCheckOptions()),
+                NullLogger<LibraryDatabaseInitializer>.Instance).StartAsync(CancellationToken.None);
+            var handler = new JellyfinHandler { Page = MoviePage("Movie") };
+            IJellyfinConfigurationStore configuration = new TestJellyfinConfigurationStore(
+                new("http://jellyfin.local", "test-only"), generations.Current.JellyfinGeneration);
+            JellyfinLibraryClient CreateClient() => new(new TestHttpClientFactory(handler), contexts,
+                Options.Create(new JellyfinOptions { BaseUrl = "http://jellyfin.local", ApiKey = "test-only", MediaRoot = Path.Combine(root, "media") }),
+                configuration, new TestEventLog(), TimeProvider.System);
+
+            var client = CreateClient();
+            Assert.True((await client.SyncAsync()).Succeeded);
+            await client.MarkLocallyDeletedAsync("41f7a69d-8ac3-4f3d-85f8-85082dc00a01");
+            Assert.Empty(await CreateClient().GetMoviesAsync());
+
+            Assert.True((await CreateClient().SyncAsync()).Succeeded);
+            Assert.Empty(await CreateClient().GetMoviesAsync());
+            await using (var db = await contexts.CreateDbContextAsync())
+            {
+                await db.Database.OpenConnectionAsync();
+                await using var command = db.Database.GetDbConnection().CreateCommand();
+                command.CommandText = "SELECT COUNT(*) FROM JellyfinLocalDeletions;";
+                Assert.Equal(1L, await command.ExecuteScalarAsync());
+            }
+
+            handler.Page = "{\"Items\":[],\"TotalRecordCount\":0}";
+            Assert.True((await CreateClient().SyncAsync()).Succeeded);
+            Assert.Empty(await CreateClient().GetMoviesAsync());
+            await using (var db = await contexts.CreateDbContextAsync())
+            {
+                await db.Database.OpenConnectionAsync();
+                await using var command = db.Database.GetDbConnection().CreateCommand();
+                command.CommandText = "SELECT COUNT(*) FROM JellyfinLocalDeletions;";
+                Assert.Equal(0L, await command.ExecuteScalarAsync());
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private sealed class TestJellyfinConfigurationStore(JellyfinServerConfiguration? configuration, string generation) : IJellyfinConfigurationStore
     {
         public Task<JellyfinConfigurationSnapshot> GetActiveAsync(CancellationToken cancellationToken = default) =>

@@ -66,6 +66,8 @@ public sealed class MoviesController(
             movie.Movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase));
         if (item?.ManagedFile is null) return NotFound();
         await storage.DeleteManagedMovieAsync(item.ManagedFile.ContentId, ct);
+        if (item.IsInJellyfin && item.JellyfinItemId is not null)
+            await jellyfin.MarkLocallyDeletedAsync(item.JellyfinItemId, ct);
         var sync = await jellyfin.ScanAndSyncAsync(ct);
         return Ok(new { status = "Deleted", jellyfinSyncSucceeded = sync.Succeeded,
             jellyfinMovieCount = sync.MovieCount, jellyfinSyncError = sync.Succeeded ? null : sync.SafeError });
@@ -117,7 +119,15 @@ public sealed class MoviesController(
         var failures = result.Failures.ToDictionary(item => item.ContentId, item => item.Error, StringComparer.OrdinalIgnoreCase);
         JellyfinSyncResult? jellyfinSync = null;
         if (input.Action == "delete-managed" && succeeded.Count > 0)
+        {
+            foreach (var id in succeeded)
+            {
+                var item = current.SingleOrDefault(movie => movie.Movie.ContentId.Equals(id, StringComparison.OrdinalIgnoreCase));
+                if (item?.IsInJellyfin == true && item.JellyfinItemId is not null)
+                    await jellyfin.MarkLocallyDeletedAsync(item.JellyfinItemId, ct);
+            }
             jellyfinSync = await jellyfin.ScanAndSyncAsync(ct);
+        }
         var items = input.ContentIds.Select(id => succeeded.Contains(id)
             ? new { contentId = id, status = "Accepted", reason = (string?)null }
             : failures.TryGetValue(id, out var error)

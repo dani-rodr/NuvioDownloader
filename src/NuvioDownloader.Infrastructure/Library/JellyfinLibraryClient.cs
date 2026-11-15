@@ -42,9 +42,13 @@ public sealed class JellyfinLibraryClient(
         var rows = await db.JellyfinMovies.AsNoTracking()
             .Where(row => row.Generation == generation)
             .OrderByDescending(row => row.AddedAt).ToArrayAsync(cancellationToken);
+        var locallyDeletedIds = await db.JellyfinLocalDeletions.AsNoTracking()
+            .Where(row => row.Generation == generation)
+            .Select(row => row.ItemId).ToArrayAsync(cancellationToken);
         var current = await configurationStore.GetActiveAsync(cancellationToken);
         if (current.Configuration is null || current.Generation != generation) return [];
-        return rows.Select(ToMovie).ToArray();
+        var suppressed = locallyDeletedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return rows.Where(row => !suppressed.Contains(row.ItemId)).Select(ToMovie).ToArray();
     }
 
     public async Task<JellyfinSyncStatus> GetStatusAsync(CancellationToken cancellationToken = default)
@@ -127,6 +131,36 @@ public sealed class JellyfinLibraryClient(
             return new(false, 0, SafeErrorFor(exception.StatusCode), null);
         }
         return await SyncAsync(cancellationToken);
+    }
+
+    public async Task MarkLocallyDeletedAsync(string itemId, CancellationToken cancellationToken = default)
+    {
+        if (!Guid.TryParse(itemId, out _)) throw new ArgumentException("The Jellyfin item ID is invalid.", nameof(itemId));
+        var configuration = await configurationStore.GetActiveAsync(cancellationToken);
+        if (configuration.Configuration is null)
+            throw new InvalidOperationException("Jellyfin configuration is unavailable.");
+
+        await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+        var row = await db.JellyfinLocalDeletions.SingleOrDefaultAsync(
+            candidate => candidate.Generation == configuration.Generation && candidate.ItemId == itemId, cancellationToken);
+        if (row is null)
+        {
+            db.JellyfinLocalDeletions.Add(new JellyfinLocalDeletionRow
+            {
+                Generation = configuration.Generation,
+                ItemId = itemId,
+                DeletedAt = clock.GetUtcNow()
+            });
+        }
+        else
+        {
+            row.DeletedAt = clock.GetUtcNow();
+        }
+
+        var current = await configurationStore.GetActiveAsync(cancellationToken);
+        if (current.Configuration is null || current.Generation != configuration.Generation)
+            throw new InvalidOperationException("Jellyfin configuration changed while recording the local deletion.");
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     public async Task<JellyfinConnectionResult> TestConnectionAsync(CancellationToken cancellationToken = default)
@@ -410,6 +444,10 @@ public sealed class JellyfinLibraryClient(
             Title = movie.Title, ReleaseInfo = movie.ReleaseInfo, AddedAt = movie.AddedAt,
             PosterTag = movie.PosterTag, Description = movie.Description, RelativePath = movie.RelativePath, SyncedAt = syncedAt
         }));
+        var presentItemIds = movies.Select(movie => movie.JellyfinItemId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var localDeletions = await db.JellyfinLocalDeletions.ToArrayAsync(cancellationToken);
+        db.JellyfinLocalDeletions.RemoveRange(localDeletions.Where(row =>
+            row.Generation != generation || !presentItemIds.Contains(row.ItemId)));
         var state = await db.JellyfinSyncState.SingleOrDefaultAsync(row => row.Id == 1, cancellationToken);
         if (state is null) db.JellyfinSyncState.Add(new JellyfinSyncStateRow
             { Id = 1, Generation = generation, LastAttemptAt = syncedAt, LastSucceededAt = syncedAt, MovieCount = movies.Count });

@@ -31,6 +31,7 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
     internal DbSet<JellyfinSyncStateRow> JellyfinSyncState => Set<JellyfinSyncStateRow>();
     internal DbSet<JellyfinConfigurationRow> JellyfinConfiguration => Set<JellyfinConfigurationRow>();
     internal DbSet<JellyfinConfigurationStateRow> JellyfinConfigurationState => Set<JellyfinConfigurationStateRow>();
+    internal DbSet<JellyfinLocalDeletionRow> JellyfinLocalDeletions => Set<JellyfinLocalDeletionRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -211,6 +212,14 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.Property(row => row.Id).ValueGeneratedNever();
             entity.Property(row => row.Generation).HasMaxLength(128).IsRequired();
             entity.Property(row => row.LegacyImportCompletedAt).HasConversion(NullableUtcTicksConverter);
+        });
+        modelBuilder.Entity<JellyfinLocalDeletionRow>(entity =>
+        {
+            entity.ToTable("JellyfinLocalDeletions");
+            entity.HasKey(row => new { row.Generation, row.ItemId });
+            entity.Property(row => row.Generation).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.ItemId).HasMaxLength(64).IsRequired();
+            entity.Property(row => row.DeletedAt).HasConversion(UtcTicksConverter);
         });
     }
 
@@ -397,4 +406,11 @@ internal sealed class JellyfinConfigurationStateRow
     public int Id { get; set; } = 1;
     public string Generation { get; set; } = string.Empty;
     public DateTimeOffset? LegacyImportCompletedAt { get; set; }
+}
+
+internal sealed class JellyfinLocalDeletionRow
+{
+    public string Generation { get; set; } = string.Empty;
+    public string ItemId { get; set; } = string.Empty;
+    public DateTimeOffset DeletedAt { get; set; }
 }
