@@ -131,11 +131,13 @@ public sealed class SqliteSourceSizeEstimateStore(
             {
                 if (!Enum.TryParse<InitialSourceCheckStatus>(row.Status, out var status)
                     || !Enum.IsDefined(status)
-                    || !IsValidInitialResult(status, row.SizeBytes))
+                    || !IsValidInitialResult(status, row.SizeBytes)
+                    || row.RetryCount is < 0 or > 16
+                    || row.NextRetryAt is { } retryAt && (retryAt < row.CheckedAt || retryAt > row.CheckedAt.AddHours(6)))
                 {
                     continue;
                 }
-                result[row.ContentId] = new InitialSourceCheck(row.ContentId, status, row.SizeBytes, row.CheckedAt);
+                result[row.ContentId] = new InitialSourceCheck(row.ContentId, status, row.SizeBytes, row.CheckedAt, row.RetryCount, row.NextRetryAt);
             }
         }
         return IsCurrent(scope) ? result : new Dictionary<string, InitialSourceCheck>(StringComparer.OrdinalIgnoreCase);
@@ -145,6 +147,8 @@ public sealed class SqliteSourceSizeEstimateStore(
     {
         if (string.IsNullOrWhiteSpace(check.ContentId) || check.ContentId.Length > 512
             || !Enum.IsDefined(check.Status) || !IsValidInitialResult(check.Status, check.SizeBytes)
+            || check.RetryCount is < 0 or > 16
+            || check.NextRetryAt is { } validatedRetryAt && (validatedRetryAt < check.CheckedAt || validatedRetryAt > check.CheckedAt.AddHours(6))
             || check.CheckedAt > Clock.GetUtcNow().AddMinutes(2))
         {
             throw new InvalidOperationException("The initial source-check result is invalid.");
@@ -153,14 +157,25 @@ public sealed class SqliteSourceSizeEstimateStore(
 
         await using var db = await contexts.CreateDbContextAsync(cancellationToken);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var retryCount = check.RetryCount;
+        var nextRetryAt = check.NextRetryAt;
+        if (check.Status is InitialSourceCheckStatus.NoSources or InitialSourceCheckStatus.Failed && nextRetryAt is null)
+        {
+            var prior = await db.InitialSourceChecks.AsNoTracking().SingleOrDefaultAsync(row => row.ContentId == check.ContentId
+                && row.ProfileGeneration == scope.ProfileGeneration && row.SourceGeneration == scope.SourceGeneration
+                && row.PolicyVersion == PolicyVersion, cancellationToken);
+            retryCount = Math.Min(Math.Max(retryCount, prior?.RetryCount ?? 0) + 1, 16);
+            nextRetryAt = check.CheckedAt.AddMinutes(Math.Min(360, 5 * Math.Pow(2, Math.Min(retryCount - 1, 7))));
+        }
         var status = check.Status.ToString();
         var checkedAt = check.CheckedAt.UtcTicks;
         var size = check.SizeBytes;
         await db.Database.ExecuteSqlAsync($"""
-            INSERT INTO InitialSourceChecks(ContentId, ProfileGeneration, SourceGeneration, PolicyVersion, Status, SizeBytes, CheckedAt)
-            VALUES ({check.ContentId}, {scope.ProfileGeneration}, {scope.SourceGeneration}, {PolicyVersion}, {status}, {size}, {checkedAt})
+            INSERT INTO InitialSourceChecks(ContentId, ProfileGeneration, SourceGeneration, PolicyVersion, Status, SizeBytes, CheckedAt, RetryCount, NextRetryAt)
+            VALUES ({check.ContentId}, {scope.ProfileGeneration}, {scope.SourceGeneration}, {PolicyVersion}, {status}, {size}, {checkedAt}, {retryCount}, {(nextRetryAt.HasValue ? nextRetryAt.Value.UtcTicks : null)})
             ON CONFLICT(ContentId, ProfileGeneration, SourceGeneration, PolicyVersion)
-            DO UPDATE SET Status = excluded.Status, SizeBytes = excluded.SizeBytes, CheckedAt = excluded.CheckedAt
+            DO UPDATE SET Status = excluded.Status, SizeBytes = excluded.SizeBytes, CheckedAt = excluded.CheckedAt,
+                RetryCount = excluded.RetryCount, NextRetryAt = excluded.NextRetryAt
             """, cancellationToken);
         if (!IsCurrent(scope))
         {

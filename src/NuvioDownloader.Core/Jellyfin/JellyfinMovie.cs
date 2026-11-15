@@ -8,7 +8,6 @@ public sealed record JellyfinMovie(
     DateTimeOffset AddedAt,
     string? PosterTag,
     string? Description,
-    string? ItemPath,
     DateTimeOffset SyncedAt);
 
 public sealed record JellyfinSyncStatus(

@@ -25,7 +25,9 @@ public sealed record InitialSourceCheck(
     string ContentId,
     InitialSourceCheckStatus Status,
     long? SizeBytes,
-    DateTimeOffset CheckedAt);
+    DateTimeOffset CheckedAt,
+    int RetryCount = 0,
+    DateTimeOffset? NextRetryAt = null);
 
 public enum InitialSourceCheckStatus
 {

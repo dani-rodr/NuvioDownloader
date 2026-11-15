@@ -49,7 +49,7 @@ public sealed class InitialSourceEstimateScannerTests
     }
 
     [Fact]
-    public async Task CheckUnattemptedMoviesAsync_DoesNotAutomaticallyRepeatFailedSearches()
+    public async Task CheckUnattemptedMoviesAsync_RetriesFailedSearchOnlyWhenPersistedBackoffExpires()
     {
         var library = new FakeLibraryStore([Movie("tt-failed")]);
         var estimates = new FakeEstimateStore();
@@ -60,8 +60,14 @@ public sealed class InitialSourceEstimateScannerTests
         Assert.Equal(1, await scanner.CheckUnattemptedMoviesAsync());
         Assert.Equal(0, await scanner.CheckUnattemptedMoviesAsync());
         Assert.Equal(1, previews.CallCount);
-        Assert.Equal(InitialSourceCheckStatus.Failed,
-            (await estimates.GetInitialChecksAsync(["tt-failed"], estimates.CaptureContext()))["tt-failed"].Status);
+        var saved = (await estimates.GetInitialChecksAsync(["tt-failed"], estimates.CaptureContext()))["tt-failed"];
+        Assert.Equal(InitialSourceCheckStatus.Failed, saved.Status);
+        Assert.Equal(1, saved.RetryCount);
+        Assert.True(saved.NextRetryAt > DateTimeOffset.UtcNow);
+
+        await estimates.SaveInitialCheckAsync(saved with { NextRetryAt = DateTimeOffset.UtcNow.AddMinutes(-1) }, estimates.CaptureContext());
+        Assert.Equal(1, await scanner.CheckUnattemptedMoviesAsync());
+        Assert.Equal(2, previews.CallCount);
     }
 
     [Fact]
@@ -129,7 +135,7 @@ public sealed class InitialSourceEstimateScannerTests
 
     private sealed class FakeEstimateStore : ISourceSizeEstimateStore
     {
-        private readonly Dictionary<string, InitialSourceCheck> _initial = new(StringComparer.OrdinalIgnoreCase);
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, InitialSourceCheck> _initial = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, SourceSizeEstimate> _estimates = new(StringComparer.OrdinalIgnoreCase);
         private readonly SourceEstimateContext _context = new("profile", "sources");
         public SourceEstimateContext CaptureContext() => _context;
@@ -155,7 +161,7 @@ public sealed class InitialSourceEstimateScannerTests
         }
         public Task ClearInitialCheckAsync(string contentId, SourceEstimateContext context, CancellationToken cancellationToken = default)
         {
-            if (IsCurrent(context)) _initial.Remove(contentId);
+            if (IsCurrent(context)) _initial.TryRemove(contentId, out _);
             return Task.CompletedTask;
         }
     }

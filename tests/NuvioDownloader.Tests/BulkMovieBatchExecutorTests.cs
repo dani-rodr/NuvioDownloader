@@ -13,14 +13,15 @@ public sealed class BulkMovieBatchExecutorTests
         {
             ["download"] = Target("download", hasManagedFile: false),
             ["delete"] = Target("delete", hasManagedFile: true),
-            ["active"] = Target("active", hasManagedFile: false)
+            ["active"] = Target("active", hasManagedFile: false),
+            ["already-local"] = Target("already-local", hasManagedFile: false) with { AlreadyLocal = true }
         };
         var statuses = new Dictionary<string, DownloadStatus?> { ["active"] = DownloadStatus.Downloading };
         var queued = new List<string>();
         var deleted = new List<string>();
 
         var result = await BulkMovieBatchExecutor.ExecuteAsync(
-            ["download", "delete", "active", "gone"], false, 0,
+            ["download", "delete", "active", "already-local", "gone"], false, 0,
             id => items.GetValueOrDefault(id),
             id => statuses.GetValueOrDefault(id),
             (movie, _) => { queued.Add(movie.ContentId); return Task.CompletedTask; },
@@ -30,7 +31,7 @@ public sealed class BulkMovieBatchExecutorTests
         Assert.Equal(["download"], queued);
         Assert.Empty(deleted);
         Assert.Equal(["download"], result.SucceededContentIds);
-        Assert.Equal(3, result.SkippedCount);
+        Assert.Equal(4, result.SkippedCount);
         Assert.Empty(result.Failures);
     }
 

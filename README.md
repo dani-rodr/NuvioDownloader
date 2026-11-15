@@ -2,19 +2,19 @@
 
 A .NET 11 Blazor Web App for manually managing saved **movies only** from a Nuvio library. It displays the last complete library snapshot and local storage state, lets an administrator request downloads from eligible cached AIOStreams sources, and can delete only files registered as managed by this application.
 
-Nuvio remains the preferred library/client. Library refresh is detection-only: it does not edit Nuvio, automatically download, or delete local files when a movie is unsaved. Jellyfin and Home Assistant integrations are not included.
+Nuvio remains the preferred library/client. Library refresh is detection-only: it does not edit Nuvio, automatically download, or delete local files when a movie is unsaved. Optional Jellyfin integration adds its filesystem movie items to the local movie view; Home Assistant integration is not included.
 
 ## Requirements
 
 - .NET 11 SDK for local development, or Docker for container use
 - Docker Compose for local/container workflows
 - `ffprobe` for local runs (the application image includes it)
-- Nuvio and AIOStreams credentials in a private local `.env`; see [Configuration](#configuration)
+- Nuvio and AIOStreams credentials in a private local `.env`; optional Jellyfin URL/key can be configured in Settings or locally; see [Configuration](#configuration)
 - A non-default `ADMIN_USERNAME` and `ADMIN_PASSWORD`; there are no default admin credentials
 
 ## Quick start: local development
 
-1. Copy `.env.example` to `.env`; fill in the required Nuvio/AIOStreams and administrator settings. Keep `.env` private (mode `0600` is appropriate); it is ignored by Git. Never paste its values into logs, issues, or chat.
+1. Copy `.env.example` to `.env`; fill in the required Nuvio/AIOStreams and administrator settings. Jellyfin is optional. Keep `.env` private (mode `0600` is appropriate); it is ignored by Git. Never paste its values into logs, issues, or chat.
 2. Run the HTTPS launch profile from the repository root:
 
    ```sh
@@ -49,13 +49,14 @@ Set `LOCAL_UID` and `LOCAL_GID` in `.env` to `id -u` and `id -g` if your local a
 
 - **Nuvio:** account credentials, API client key, optional profile ID, API base URL, library-check interval, and opaque profile-generation label.
 - **AIOStreams:** manifest URL, configuration UUID/password, and opaque source-generation label.
+- **Jellyfin (optional):** server root URL, API key, Jellyfin-visible movie path, and opaque cache-generation label. The Jellyfin-visible path must map to the same host media directory as `MEDIA_ROOT`; the default production mapping is `/app/data/media/movies` in this app and `/media/movies` in Jellyfin. Syncs are cached and periodic/manual; connection checks and sync controls are on Settings. Saved movies with unavailable sources are rechecked with persisted capped backoff and bounded concurrency; finding a source never queues a download. The Movies storage projection includes only selected eligible movies when a selection is active. Jellyfin-local availability never authorizes app-managed deletion.
 - **Administrator:** `ADMIN_USERNAME` and `ADMIN_PASSWORD`, configured locally only.
 - **Storage:** `MEDIA_ROOT`, `DOWNLOAD_STAGING_ROOT`, `APP_STATE_DIR`, free-space reserve, maximum download size, and `FFPROBE_PATH`.
 - **Deployment:** local Compose UID/GID and port; LXC image tag, media identity, bind address/port, and exact trusted proxy IPs.
 
-Treat addon URLs as secrets because they may embed private configuration tokens. Do not put credentials in source, command-line arguments, or diagnostic output. If Nuvio/AIOStreams configuration is changed outside the Settings helper, also change its corresponding nonsecret generation label (`NUVIO_LIBRARY_PROFILE_GENERATION` or `AIOSTREAMS_SOURCE_GENERATION`) so old-account cache data cannot be reused. The labels are not secrets or cache keys.
+Treat addon URLs as secrets because they may embed private configuration tokens. Do not put credentials in source, command-line arguments, or diagnostic output. If Nuvio/AIOStreams/Jellyfin configuration is changed outside the Settings helper, also change its corresponding nonsecret generation label (`NUVIO_LIBRARY_PROFILE_GENERATION`, `AIOSTREAMS_SOURCE_GENERATION`, or `JELLYFIN_LIBRARY_GENERATION`) so old-account cache data cannot be reused. The labels are not secrets or cache keys.
 
-The supported integration credential editor is limited to Nuvio and AIOStreams. Existing unrelated `.env` entries are left untouched but are not read or exposed by the application.
+The supported integration credential editor covers Nuvio, AIOStreams, and optional Jellyfin settings. Existing unrelated `.env` entries are left untouched but are not read or exposed by the application.
 
 ## Architecture
 
@@ -86,11 +87,11 @@ The controller-based API exposes these route groups:
 | Movies | `GET /movies`, `GET /movies/{contentId}`, `GET /movies/{contentId}/source-estimate`, `POST /movies/{contentId}/source-checks`, `POST /movies/{contentId}/downloads`, `POST /movies/{contentId}/download-cancellation`, `DELETE /movies/{contentId}/managed-file`, `POST /movie-batches` (`download`, `check-sources`, or `delete-managed`) |
 | Library | `GET /library/status`, `POST /library/checks` |
 | Jobs | `GET /downloads` |
-| Settings | `GET /settings`, `PUT /settings/library`, `PUT /settings/updates`, `PUT /settings/integrations` |
+| Settings | `GET /settings`, `PUT /settings/library`, `PUT /settings/updates`, `PUT /settings/integrations`; Jellyfin status/check/sync at `/api/v1/jellyfin/*` |
 | Updates | `GET /updates/status`, `POST /updates/checks`, `POST /updates/applications` |
 | Logs | `GET /logs` with bounded limit and severity/code/content-ID filters; `afterId` supports incremental reads |
 
-Integration-setting reads reveal only whether Nuvio/AIOStreams values are configured. Credential submissions are write-only and retain the restricted helper path; administrator credentials, environment dumps, stream URLs, headers, candidate objects, and managed-file absolute paths are never returned. Movie batches are capped at 50 IDs and report per-item outcomes. Updates remain digest-pinned and are applied only by the separate privileged updater. The API intentionally does not expose Docker, shell, filesystem, or raw infrastructure-log access. It does not offer OpenAPI/Swagger or general-purpose operation history.
+Integration-setting reads reveal only whether Nuvio/AIOStreams/Jellyfin values are configured. Credential submissions are write-only and retain the restricted helper path; administrator credentials, environment dumps, stream URLs, headers, candidate objects, and managed-file absolute paths are never returned. Movie batches are capped at 50 IDs and report per-item outcomes. Updates remain digest-pinned and are applied only by the separate privileged updater. The API intentionally does not expose Docker, shell, filesystem, or raw infrastructure-log access. It does not offer OpenAPI/Swagger or general-purpose operation history.
 
 ## Current behavior and safety
 
@@ -99,7 +100,7 @@ Integration-setting reads reveal only whether Nuvio/AIOStreams values are config
 - Downloads are user-initiated, limited to eligible cached HTTPS AIOStreams candidates with a named non-local source. They are staged, size/free-space constrained, checked with `ffprobe`, and published only after successful transfer. Partial files are not treated as completed media.
 - Delete-local is limited to app-managed registry entries under `MEDIA_ROOT`; it does not unsave a Nuvio movie. Removing a movie from Nuvio never deletes local media or cancels jobs.
 - SQLite DB and WAL files must remain persistent and protected by app-UID filesystem permissions. Do not copy only the main DB while it is in use. Live backups use SQLite's online backup API and restore verification must use a new isolated state directory. Backups contain private library metadata.
-- No automatic library reconciliation or eviction is active. Jellyfin/Home Assistant integration support is not included.
+- No automatic library reconciliation or eviction is active. Jellyfin library membership is read-only and is not used to authorize deletion.
 
 ## Production: Proxmox Docker LXC
 

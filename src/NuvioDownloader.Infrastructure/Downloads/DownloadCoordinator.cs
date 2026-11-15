@@ -48,11 +48,20 @@ public sealed class DownloadCoordinator(
         await librarySnapshots.AdmitSavedMovieAsync(movie.ContentId,
             async admissionToken =>
             {
+                if ((await storage.GetManagedMoviesAsync(admissionToken)).Any(file => file.IsPresent
+                    && file.ContentId.Equals(movie.ContentId, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("This movie is already available in managed storage.");
                 if (jellyfin is not null)
                 {
                     var status = await jellyfin.GetStatusAsync(admissionToken);
                     if (status.Configured)
                     {
+                        if (!status.HasSnapshot || status.IsStale)
+                        {
+                            var sync = await jellyfin.SyncAsync(admissionToken);
+                            if (!sync.Succeeded)
+                                throw new InvalidOperationException("Jellyfin availability could not be verified. Retry after its library sync succeeds.");
+                        }
                         var local = await jellyfin.GetMoviesAsync(admissionToken);
                         if (local.Any(item => item.ContentId.Equals(movie.ContentId, StringComparison.OrdinalIgnoreCase)))
                             throw new InvalidOperationException("This movie is already available in Jellyfin.");
@@ -531,7 +540,7 @@ public sealed class DownloadCoordinator(
         {
             try { await jellyfin.NotifyMovieCreatedAsync(published.FullPath, cancellationToken); }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
-            catch { await eventLog.WriteAsync("Warning", "jellyfin.index-notification-failed", "Jellyfin could not be notified about the published movie; periodic library sync will retry indexing.", movie.ContentId, movie.Title); }
+            catch { await eventLog.WriteAsync("Warning", "jellyfin.index-notification-failed", "Jellyfin could not be notified about the published movie. The download remains available in managed storage; refresh the Jellyfin library if it does not appear.", movie.ContentId, movie.Title); }
         }
     }
 

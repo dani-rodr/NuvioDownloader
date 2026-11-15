@@ -3,6 +3,7 @@ using NuvioDownloader.Core.Abstractions;
 using NuvioDownloader.Core.Downloads;
 using NuvioDownloader.Core.Movies;
 using NuvioDownloader.Core.Storage;
+using NuvioDownloader.Core.Jellyfin;
 
 namespace NuvioDownloader.Tests;
 
@@ -46,6 +47,39 @@ public sealed class MovieLibraryServiceTests
         Assert.Equal(200, page.Limit);
         Assert.Equal(2, page.Total);
         Assert.Equal([newest, older], page.Items.Select(item => item.Movie));
+    }
+
+    [Fact]
+    public void CombineLibraryMovies_MergesExactImdbAndPreservesJellyfinAvailabilityWhenManagedRecordIsMissing()
+    {
+        var saved = Movie("tt123", DateTimeOffset.UtcNow);
+        var unavailableRegistry = new ManagedMovieFile(saved.ContentId, saved.Title, "movie.mkv", "/media/movie.mkv", 123,
+            DateTimeOffset.UtcNow, DateTime.UtcNow, IsPresent: false);
+        var local = new JellyfinMovie("tt123", "item-1", "Local title", "2020", DateTimeOffset.UtcNow,
+            null, null, DateTimeOffset.UtcNow);
+
+        var result = MovieLibraryService.CombineLibraryMovies([saved], [unavailableRegistry], [local]);
+
+        var merged = Assert.Single(result);
+        Assert.True(merged.IsSaved);
+        Assert.True(merged.IsInJellyfin);
+        Assert.True(merged.IsDownloaded);
+        Assert.Equal("item-1", merged.JellyfinItemId);
+        Assert.Same(unavailableRegistry, merged.ManagedFile);
+    }
+
+    [Fact]
+    public void CombineLibraryMovies_DoesNotMergeJellyfinOnlyMovieByTitle()
+    {
+        var saved = new SavedMovie("tt-nuvio", "tt111", "Same title", "2020", DateTimeOffset.UtcNow, null, null);
+        var jellyfin = new JellyfinMovie("tt222", "item-2", "Same title", "2020", DateTimeOffset.UtcNow,
+            null, null, DateTimeOffset.UtcNow);
+
+        var result = MovieLibraryService.CombineLibraryMovies([saved], [], [jellyfin]);
+
+        Assert.Equal(2, result.Count);
+        Assert.Single(result, movie => movie.IsSaved && !movie.IsDownloaded);
+        Assert.Single(result, movie => movie.IsInJellyfin && movie.IsDownloaded);
     }
 
     private static SavedMovie Movie(string id, DateTimeOffset addedAt) =>

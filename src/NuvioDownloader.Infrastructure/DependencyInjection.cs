@@ -128,13 +128,13 @@ public static class DependencyInjection
         services.AddDbContextFactory<LibraryDbContext>(options => options.UseSqlite(connectionString, sqlite => sqlite.CommandTimeout(10)));
         services.AddSingleton<ILibrarySnapshotStore, SqliteLibrarySnapshotStore>();
         services.AddSingleton<NuvioDownloader.Core.Jellyfin.IJellyfinLibrary, JellyfinLibraryClient>();
-        services.AddHostedService<JellyfinSyncWorker>();
         services.AddSingleton<ISourceSizeEstimateStore, SqliteSourceSizeEstimateStore>();
         services.AddSingleton<ILibraryCheckPreferencesStore, SqliteLibraryCheckPreferencesStore>();
         services.AddSingleton(TimeProvider.System);
         services.AddHostedService<LibraryDatabaseInitializer>();
         services.AddHostedService<ApplicationStateInitializer>();
         services.AddHostedService<CredentialCacheAcknowledgmentWorker>();
+        services.AddHostedService<JellyfinSyncWorker>();
         services.AddHostedService<LibraryCheckWorker>();
         services.AddSingleton<InitialSourceEstimateScanner>();
         services.AddHostedService<InitialSourceEstimateWorker>();

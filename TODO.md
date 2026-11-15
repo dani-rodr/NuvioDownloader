@@ -26,7 +26,7 @@
 
 ## Movies, Settings, Logs, and safe updates
 
-- [x] Keep administrator login credentials env-only. Dormant Jellyfin/Home Assistant credential support has since been removed from the app.
+- [x] Keep administrator login credentials env-only; optional Jellyfin credential settings use a separate allowlisted, write-only helper path. Home Assistant integration remains out of scope.
 - [x] Add bounded redacted structured application events and Logs view.
 - [x] Rename the library page to Movies and add Settings/Logs navigation.
 - [x] Add env-only administrator login credentials and reject login over untrusted HTTP.
@@ -57,7 +57,7 @@
 - [x] Render cached Nuvio movies and locally managed movies without a remote request on page navigation; keep removed local files accessible.
 - [x] Enforce saved membership from the current complete local snapshot at queue admission and serialize admission against snapshot commits; recovery of already persisted user-requested jobs remains separate.
 - [x] Add startup/15-minute configurable/manual library checking, coalescing, bounded retry backoff, atomic successful snapshots, first-run baseline, and retained add/remove history.
-- [x] Persist five-minute source-size summaries and context-scoped terminal initial-check status; scan saved movies with at most two concurrent source searches, check new membership once, and keep retries user-triggered. Add explicit selected-size checks and generation-scoped invalidation. Never persist stream candidates, URLs, credentials, or headers.
+- [x] Persist five-minute source-size summaries and context-scoped initial-check state; scan saved, not-local movies with at most two concurrent source searches, and retry unavailable sources using persisted capped backoff. Add explicit selected-size checks and generation-scoped invalidation. Never persist stream candidates, URLs, credentials, or headers.
 - [ ] Complete migration-security review for unsupported/unknown schema adoption, corruption/read-only behavior, and readiness reporting. The Changes UI/history feature was removed; its persisted legacy table is retained but no longer written.
 - [x] Run `tests/test_web_authentication.py` in this WSL environment through Windows `python.exe` + `dotnet.exe`, with isolated Windows temporary state and explicitly forwarded synthetic environment.
 - [ ] Add synthetic performance measurements and Chrome browser checks; browser, responsive/accessibility, and query performance validation remain incomplete.
@@ -86,6 +86,15 @@
 - [ ] Verify an end-to-end managed-file publish and Jellyfin playback on the mounted SSD.
 - [x] Exercise the safe idle/drain protocol with a fresh synthetic maintenance request before enabling automatic container replacement.
 - [ ] Consider an atomic same-filesystem staging-to-movies rename to reduce peak space for large remuxes.
+
+## Optional Jellyfin movie-library integration
+
+- [x] Add a generation-scoped, transactional, paginated Jellyfin filesystem-movie snapshot with bounded responses, retained complete snapshots on failure, startup/periodic/manual sync, and safe connection status.
+- [x] Add Jellyfin URL/key entry through the restricted updater helper and fence Jellyfin cache use until the exact credential acknowledgment is resolved.
+- [x] Merge Nuvio, Jellyfin, and app-managed movies using exact IMDb IDs; expose All/Nuvio-saved/Downloaded views and prevent downloads for movies already available locally.
+- [x] Add persisted capped-backoff source retries with bounded concurrency, selected-movie storage projection, and best-effort targeted Jellyfin publication notification with a coalesced scan fallback.
+- [x] Add focused tests for movie merging, retry persistence/backoff, credential fencing, repeat-sync replacement, and preservation of complete snapshots after invalid responses.
+- [ ] Review and approve a coordinated production rollout separately; no Jellyfin feature deployment is authorized by implementation completion.
 
 ## Optional playback/deployment checks (no app integrations)
 

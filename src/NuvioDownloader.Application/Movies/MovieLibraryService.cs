@@ -65,7 +65,7 @@ public sealed class MovieLibraryService(ILibrarySnapshotStore snapshots, IManage
         var managedById = managed.ToDictionary(file => file.ContentId, StringComparer.OrdinalIgnoreCase);
         var represented = combined.Select(item => item.Movie.ContentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var merged = combined.Select(item => managedById.TryGetValue(item.Movie.ContentId, out var file)
-            ? item with { ManagedFile = file, IsDownloaded = file.IsPresent }
+            ? item with { ManagedFile = file, IsDownloaded = item.IsDownloaded || file.IsPresent }
             : item);
         var managedOnly = managed.Where(file => !represented.Contains(file.ContentId)).Select(file =>
             new MovieLibraryItem(new SavedMovie(file.ContentId, file.ContentId, file.Title, string.Empty, file.DownloadedAt, null, null),

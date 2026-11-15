@@ -20,7 +20,7 @@ public sealed class MoviesController(
         var take = Math.Clamp(limit ?? 100, 1, 200);
         var page = await movies.QueryMoviesAsync(skip, take, search, savedOnly, ct);
         var cached = await estimates.GetFreshBatchAsync(page.Items.Where(item => item.IsSaved).Select(item => item.Movie.ContentId).ToArray(), ct);
-        return Ok(new { items = page.Items.Select(item => new { item.Movie, item.IsSaved, managedFile = SafeManagedFile(item.ManagedFile), sourceEstimate = cached.GetValueOrDefault(item.Movie.ContentId) }), page.Offset, page.Limit, page.Total });
+        return Ok(new { items = page.Items.Select(item => new { item.Movie, item.IsSaved, item.IsInJellyfin, item.IsDownloaded, managedFile = SafeManagedFile(item.ManagedFile), sourceEstimate = cached.GetValueOrDefault(item.Movie.ContentId) }), page.Offset, page.Limit, page.Total });
     }
 
     [HttpGet("movies/{contentId}")]
@@ -28,7 +28,7 @@ public sealed class MoviesController(
     {
         var item = (await movies.GetMoviesAsync(ct)).SingleOrDefault(movie => movie.Movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase));
         if (item is null) return NotFound();
-        return Ok(new { item.Movie, item.IsSaved, managedFile = SafeManagedFile(item.ManagedFile), sourceEstimate = await estimates.GetFreshAsync(contentId, estimates.CaptureContext(), ct) });
+        return Ok(new { item.Movie, item.IsSaved, item.IsInJellyfin, item.IsDownloaded, managedFile = SafeManagedFile(item.ManagedFile), sourceEstimate = await estimates.GetFreshAsync(contentId, estimates.CaptureContext(), ct) });
     }
 
     [HttpGet("movies/{contentId}/source-estimate")]
@@ -41,7 +41,7 @@ public sealed class MoviesController(
         var movie = (await snapshots.GetSnapshotAsync(ct)).Movies.SingleOrDefault(item => item.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase));
         if (movie is null) return NotFound();
         var result = await previews.RefreshAsync(movie, ct);
-        return Ok(new { status = result.Status.ToString(), message = result.Message, result.EstimatedSizeBytes, result.CheckedAt, result.ExpiresAt });
+        return Ok(new { status = SafePreviewStatus(result.Status), message = result.Message, result.EstimatedSizeBytes, result.CheckedAt, result.ExpiresAt });
     }
 
     [HttpPost("movies/{contentId}/downloads")]
@@ -72,14 +72,15 @@ public sealed class MoviesController(
             || input.Action is not ("download" or "delete-managed" or "check-sources")) return BadRequest();
         if (input.Action == "check-sources")
         {
-            var snapshot = await snapshots.GetSnapshotAsync(ct);
+            var currentMovies = await movies.GetMoviesAsync(ct);
             var checkedItems = new List<object>();
             foreach (var id in input.ContentIds)
             {
-                var movie = snapshot.Movies.SingleOrDefault(item => item.ContentId.Equals(id, StringComparison.OrdinalIgnoreCase));
-                if (movie is null) { checkedItems.Add(new { contentId = id, status = "Skipped", reason = "NotSaved" }); continue; }
-                var preview = await previews.RefreshAsync(movie, ct);
-                checkedItems.Add(new { contentId = id, status = preview.Status.ToString(), reason = (string?)null, preview.EstimatedSizeBytes, preview.CheckedAt });
+                var item = currentMovies.SingleOrDefault(candidate => candidate.Movie.ContentId.Equals(id, StringComparison.OrdinalIgnoreCase));
+                if (item is null || !item.IsSaved) { checkedItems.Add(new { contentId = id, status = "Skipped", reason = "NotSaved" }); continue; }
+                if (item.IsDownloaded) { checkedItems.Add(new { contentId = id, status = "Skipped", reason = "AlreadyLocal" }); continue; }
+                var preview = await previews.RefreshAsync(item.Movie, ct);
+                checkedItems.Add(new { contentId = id, status = SafePreviewStatus(preview.Status), reason = (string?)null, preview.EstimatedSizeBytes, preview.CheckedAt });
             }
             return Ok(new { action = input.Action, items = checkedItems });
         }
@@ -90,7 +91,7 @@ public sealed class MoviesController(
             {
                 var item = current.SingleOrDefault(movie => movie.Movie.ContentId.Equals(id, StringComparison.OrdinalIgnoreCase));
                 if (item is null || (input.Action == "download" && !item.IsSaved)) return null;
-                return new BulkMovieTarget(id, item.Movie, item.ManagedFile is not null);
+                return new BulkMovieTarget(id, item.Movie, item.ManagedFile is not null, item.IsDownloaded);
             }, id => statuses.GetValueOrDefault(id), downloads.QueueAsync, storage.DeleteManagedMovieAsync, ct);
         var succeeded = result.SucceededContentIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var failures = result.Failures.ToDictionary(item => item.ContentId, item => item.Error, StringComparer.OrdinalIgnoreCase);
@@ -103,5 +104,10 @@ public sealed class MoviesController(
     }
 
     private static object? SafeManagedFile(NuvioDownloader.Core.Movies.ManagedMovieFile? file) => file is null ? null : new { file.ContentId, file.Title, file.FileName, file.SizeBytes, file.DownloadedAt, file.IsPresent };
+    private static string SafePreviewStatus(MovieSourcePreviewStatus status) => status switch
+    {
+        MovieSourcePreviewStatus.NoSources or MovieSourcePreviewStatus.Failed => "SourceUnavailable",
+        _ => status.ToString()
+    };
     public sealed record MovieBatchRequest(string Action, IReadOnlyList<string> ContentIds);
 }

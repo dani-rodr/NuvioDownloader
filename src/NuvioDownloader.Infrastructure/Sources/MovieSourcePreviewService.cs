@@ -59,7 +59,8 @@ public sealed class MovieSourcePreviewService(
             var pending = new CacheEntry(DateTimeOffset.MaxValue, new Lazy<Task<MovieSourcePreview>>(
                 () => SearchAsync(movie, context), LazyThreadSafetyMode.ExecutionAndPublication));
             var entry = _cache.AddOrUpdate(cacheKey, pending, (_, existing) =>
-                forceRefresh || existing.ExpiresAt <= Clock.GetUtcNow() ? pending : existing);
+                existing.ExpiresAt == DateTimeOffset.MaxValue ? existing
+                    : forceRefresh || existing.ExpiresAt <= Clock.GetUtcNow() ? pending : existing);
 
             try
             {

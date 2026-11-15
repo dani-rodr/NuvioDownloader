@@ -87,6 +87,29 @@ public sealed class CacheGenerationStoreTests
         }
     }
 
+    [Fact]
+    public void JellyfinCredentialChangeRotatesOnlyJellyfinScopeAndKeepsItFencedUntilAcknowledged()
+    {
+        var directory = TemporaryDirectory();
+        try
+        {
+            var store = new CacheGenerationStore(directory, "profile-v1", "sources-v1");
+            var original = store.Current;
+            var requestId = Guid.NewGuid().ToString("N");
+            store.BeginCredentialChange(requestId, library: false, sources: false, jellyfin: true);
+
+            Assert.NotEqual(original.JellyfinGeneration, store.Current.JellyfinGeneration);
+            Assert.Equal(original.ProfileGeneration, store.Current.ProfileGeneration);
+            Assert.Equal(original.SourceGeneration, store.Current.SourceGeneration);
+            Assert.False(store.IsJellyfinTrusted);
+            var path = Path.Combine(directory, "credential-cache-ack.json");
+            WriteAcknowledgment(path, requestId, "CredentialsApplied", resolved: true);
+            Assert.True(store.TryResolvePendingFromAcknowledgment(path));
+            Assert.True(store.IsJellyfinTrusted);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     private static void WriteAcknowledgment(string path, string requestId, string status, bool resolved)
     {
         var payload = JsonSerializer.Serialize(new CredentialCacheAcknowledgment(

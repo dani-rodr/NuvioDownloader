@@ -1,0 +1,106 @@
+using System.Net;
+using System.Text;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using NuvioDownloader.Infrastructure.Configuration;
+using NuvioDownloader.Infrastructure.Library;
+
+namespace NuvioDownloader.Tests;
+
+public sealed class JellyfinLibraryClientTests
+{
+    [Fact]
+    public async Task SyncAsync_ReplacesRepeatedSnapshotsAndRetainsLastCompleteSnapshotOnInvalidPages()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "nuvio-jellyfin-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(root, "nuvio.db"), Pooling = false
+            }.ToString();
+            var dbOptions = new DbContextOptionsBuilder<LibraryDbContext>().UseSqlite(connectionString).Options;
+            var generations = new CacheGenerationStore(root, "profile", "sources");
+            var contexts = new ContextFactory(dbOptions, generations);
+            await new LibraryDatabaseInitializer(contexts, Options.Create(new LibraryCheckOptions()),
+                NullLogger<LibraryDatabaseInitializer>.Instance).StartAsync(CancellationToken.None);
+
+            var handler = new JellyfinHandler();
+            var client = new JellyfinLibraryClient(new TestHttpClientFactory(handler), contexts,
+                Options.Create(new JellyfinOptions { BaseUrl = "http://jellyfin.local", ApiKey = "test-only", MediaRoot = Path.Combine(root, "media") }),
+                generations, TimeProvider.System);
+
+            handler.Page = MoviePage("First snapshot");
+            Assert.True((await client.SyncAsync()).Succeeded);
+            handler.Page = MoviePage("Updated snapshot");
+            Assert.True((await client.SyncAsync()).Succeeded);
+            Assert.Equal("Updated snapshot", Assert.Single(await client.GetMoviesAsync()).Title);
+            await using (var db = await contexts.CreateDbContextAsync())
+            {
+                await db.Database.OpenConnectionAsync();
+                await using var command = db.Database.GetDbConnection().CreateCommand();
+                command.CommandText = "PRAGMA table_info(JellyfinMovies);";
+                await using var reader = await command.ExecuteReaderAsync();
+                var names = new List<string>();
+                while (await reader.ReadAsync()) names.Add(reader.GetString(1));
+                Assert.DoesNotContain("ItemPath", names);
+            }
+
+            handler.Page = "{\"Items\":[{\"Id\":\"bad\"}],\"TotalRecordCount\":1}";
+            var failure = await client.SyncAsync();
+            Assert.False(failure.Succeeded);
+            Assert.Equal("invalid-library-response", failure.SafeError);
+            Assert.Equal("Updated snapshot", Assert.Single(await client.GetMoviesAsync()).Title);
+
+            handler.TargetedNotificationStatus = HttpStatusCode.NotFound;
+            await client.NotifyMovieCreatedAsync(Path.Combine(root, "media", "movie.mkv"));
+            await client.NotifyMovieCreatedAsync(Path.Combine(root, "media", "movie2.mkv"));
+            Assert.Equal(2, handler.TargetedNotificationCount);
+            Assert.Equal(1, handler.FullScanCount);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static string MoviePage(string title) => $$"""
+        {"Items":[{"Id":"41f7a69d-8ac3-4f3d-85f8-85082dc00a01","Name":"{{title}}","LocationType":"FileSystem","IsVirtualItem":false,"ProviderIds":{"Imdb":"tt1234567"},"ProductionYear":2020,"DateCreated":"2026-11-15T12:00:00Z","Path":"/media/movies/movie.mkv"}],"TotalRecordCount":1}
+        """;
+
+    private sealed class JellyfinHandler : HttpMessageHandler
+    {
+        public string Page { get; set; } = MoviePage("initial");
+        public HttpStatusCode TargetedNotificationStatus { get; set; } = HttpStatusCode.OK;
+        public int TargetedNotificationCount { get; private set; }
+        public int FullScanCount { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri?.AbsolutePath;
+            if (path == "/Library/Media/Updated") TargetedNotificationCount++;
+            if (path == "/Library/Refresh") FullScanCount++;
+            var body = path == "/System/Info" || path == "/Library/Media/Updated" || path == "/Library/Refresh" ? "{}" : Page;
+            var status = path == "/Library/Media/Updated" ? TargetedNotificationStatus : HttpStatusCode.OK;
+            return Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    private sealed class TestHttpClientFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
+
+    private sealed class ContextFactory(DbContextOptions<LibraryDbContext> options, CacheGenerationStore generations)
+        : IDbContextFactory<LibraryDbContext>
+    {
+        public LibraryDbContext CreateDbContext() => new(options, generations);
+        public Task<LibraryDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(CreateDbContext());
+    }
+}

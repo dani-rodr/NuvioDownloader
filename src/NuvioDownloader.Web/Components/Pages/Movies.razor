@@ -127,7 +127,7 @@
                     @if (Projection.StaleEstimateCount > 0) { <span>@Projection.StaleEstimateCount saved movie estimate(s) are older than five minutes and may have changed. </span> }
                 </p>
             }
-            <p class="muted small mt-2 mb-0">Fit uses the newest saved movies first, skips movies that are too large, and keeps @FormatBytes(Projection.SafetyReserveBytes) free as a safety reserve. It is an estimate only—nothing is queued automatically.@(!_storage.StagingSharesMediaFilesystem ? " A separate staging disk can impose another space limit." : string.Empty)</p>
+            <p class="muted small mt-2 mb-0">@(_selectedIds.Count > 0 ? $"Projection uses {ProjectionSelectionCount} selected movie(s) eligible to download." : "Select movies to project only that selection; otherwise all eligible saved movies are included.") Fit is newest-first, skips oversized movies, and keeps @FormatBytes(Projection.SafetyReserveBytes) free. It is an estimate only—nothing is queued automatically.@(!_storage.StagingSharesMediaFilesystem ? " A separate staging disk can impose another space limit." : string.Empty)</p>
         </section>
     }
 
@@ -199,8 +199,8 @@
                                 <span>@item.Movie.ReleaseInfo</span>
                                 <span class="meta-separator">·</span>
                             }
-                            <span>@(item.IsSaved ? "Saved" : "Downloaded") <time datetime="@item.Movie.AddedAt.ToString("O")" data-local-time="@item.Movie.AddedAt.ToString("O")" data-local-time-format="date">@item.Movie.AddedAt.ToString("O")</time></span>
-                            @if (!item.IsSaved)
+                            <span>@(item.IsSaved ? "Saved in Nuvio" : item.IsInJellyfin ? "In Jellyfin" : "Downloaded") <time datetime="@item.Movie.AddedAt.ToString("O")" data-local-time="@item.Movie.AddedAt.ToString("O")" data-local-time-format="date">@item.Movie.AddedAt.ToString("O")</time></span>
+                            @if (!item.IsSaved && !item.IsInJellyfin)
                             {
                                 <span class="meta-separator">·</span><span>Removed from Nuvio</span>
                             }
@@ -220,7 +220,12 @@
                         }
                     </div>
                     <div class="movie-status">
-                        @if (item.ManagedFile is not null)
+                        @if (item.IsDownloaded)
+                        {
+                            <span class="status-badge status-ready">Available</span>
+                            @if (item.ManagedFile?.IsPresent == true) { <span class="muted small">@FormatBytes(item.ManagedFile.SizeBytes)</span> }
+                        }
+                        else if (item.ManagedFile is not null)
                         {
                             <span class="status-badge @(item.ManagedFile.IsPresent ? "status-ready" : "status-error")">@(item.ManagedFile.IsPresent ? "Available" : "Missing")</span>
                             <span class="muted small">@FormatBytes(item.ManagedFile.SizeBytes)</span>
@@ -230,7 +235,7 @@
                             <span class="status-badge @StatusClass(job)">@StatusText(job)</span>
                         }
                     </div>
-                    @if (item.IsSaved)
+                    @if (item.IsSaved && !item.IsDownloaded)
                     {
                     <div class="movie-status movie-download-size">
                         <span class="metric-label">Download size</span>
@@ -270,7 +275,7 @@
                             }
                             else
                             {
-                                <span class="muted small">@(preview.Status == MovieSourcePreviewStatus.NoSources ? "No usable source" : "Search failed")</span>
+                                <span class="muted small">Source unavailable</span>
                                 @if (IsPreviewExpired(item.Movie.ContentId))
                                 {
                                     <span class="muted small"> · retry manually</span>
@@ -286,20 +291,20 @@
                     <div class="movie-actions">
                         @if (item.ManagedFile is not null)
                         {
-                            <button class="btn btn-outline-danger btn-sm" @onclick:stopPropagation="true" @onclick="() => DeleteAsync(item.Movie)">@(item.ManagedFile.IsPresent ? "Delete local" : "Remove record")</button>
+                            <button class="btn btn-outline-danger btn-sm" aria-label="@(item.ManagedFile.IsPresent ? $"Delete managed file for {item.Movie.Title}" : $"Remove managed-file record for {item.Movie.Title}")" title="@(item.ManagedFile.IsPresent ? "Delete managed file" : "Remove managed-file record")" @onclick:stopPropagation="true" @onclick="() => DeleteAsync(item.Movie)">@(item.ManagedFile.IsPresent ? "▣" : "×") <span class="visually-hidden">@(item.ManagedFile.IsPresent ? "Delete local" : "Remove record")</span></button>
                         }
                         else if (job?.Status is DownloadStatus.Queued or DownloadStatus.Paused or DownloadStatus.Searching or DownloadStatus.Downloading or DownloadStatus.Validating)
                         {
-                            <button class="btn btn-outline-secondary btn-sm" @onclick:stopPropagation="true" @onclick="() => CancelAsync(item.Movie.ContentId)">Cancel</button>
+                            <button class="btn btn-outline-secondary btn-sm" aria-label="Cancel download for @item.Movie.Title" title="Cancel download" @onclick:stopPropagation="true" @onclick="() => CancelAsync(item.Movie.ContentId)">× <span class="visually-hidden">Cancel</span></button>
                         }
-                        else if (item.IsSaved)
+                        else if (item.IsSaved && !item.IsDownloaded)
                         {
-                            <button class="btn btn-outline-primary btn-sm" @onclick:stopPropagation="true" @onclick="() => CheckSourceAsync(item.Movie)" disabled="@_previewing.Contains(item.Movie.ContentId)">@(_previews.ContainsKey(item.Movie.ContentId) ? "Refresh estimate" : "Check source")</button>
-                            <button class="btn btn-primary btn-sm" @onclick:stopPropagation="true" @onclick="() => DownloadAsync(item.Movie)">@(job?.Status is DownloadStatus.NoSources or DownloadStatus.Failed or DownloadStatus.Cancelled ? "Retry" : "Download")</button>
+                            <button class="btn btn-outline-primary btn-sm" aria-label="Check source for @item.Movie.Title" title="Check source" @onclick:stopPropagation="true" @onclick="() => CheckSourceAsync(item.Movie)" disabled="@_previewing.Contains(item.Movie.ContentId)">⌕ <span class="visually-hidden">Check source</span></button>
+                            <button class="btn btn-primary btn-sm" aria-label="@(job?.Status is DownloadStatus.NoSources or DownloadStatus.Failed or DownloadStatus.Cancelled ? $"Retry download for {item.Movie.Title}" : $"Download {item.Movie.Title}")" title="Download" @onclick:stopPropagation="true" @onclick="() => DownloadAsync(item.Movie)">↓ <span class="visually-hidden">@(job?.Status is DownloadStatus.NoSources or DownloadStatus.Failed or DownloadStatus.Cancelled ? "Retry" : "Download")</span></button>
                         }
                         else
                         {
-                            <span class="muted small">No longer in Nuvio</span>
+                            <span class="muted small">@(item.IsInJellyfin ? "Available in Jellyfin" : "No longer in Nuvio")</span>
                         }
                     </div>
                 </article>
@@ -392,7 +397,9 @@
             job.TotalBytes ?? ProjectionEstimate(job.ContentId).Bytes, job.BytesReceived));
 
     private IEnumerable<SavedMovieProjectionDemand> SavedMovieDemand() => _movies
-        .Where(item => item.IsSaved)
+        .Where(item => item.IsSaved && !item.IsDownloaded
+            && !BulkMovieEligibility.IsActive(JobFor(item.Movie.ContentId)?.Status)
+            && (_selectedIds.Count == 0 || _selectedIds.Contains(item.Movie.ContentId)))
         .Select(item =>
         {
             var estimate = ProjectionEstimate(item.Movie.ContentId);
@@ -400,9 +407,12 @@
                 item.Movie.ContentId,
                 item.Movie.AddedAt,
                 estimate.Bytes,
-                AlreadyOnDisk: item.ManagedFile?.IsPresent == true,
+                AlreadyOnDisk: false,
                 EstimateIsStale: estimate.IsStale);
         });
+
+    private int ProjectionSelectionCount => _movies.Count(item => _selectedIds.Contains(item.Movie.ContentId)
+        && item.IsSaved && !item.IsDownloaded && !BulkMovieEligibility.IsActive(JobFor(item.Movie.ContentId)?.Status));
 
     private (long? Bytes, bool IsStale) ProjectionEstimate(string contentId)
     {
@@ -652,7 +662,7 @@
                 {
                     var item = _movies.FirstOrDefault(candidate => string.Equals(candidate.Movie.ContentId, contentId, StringComparison.OrdinalIgnoreCase));
                     if (!isDelete && item?.IsSaved != true) return null;
-                    return item is null ? null : new BulkMovieTarget(contentId, item.Movie, item.ManagedFile is not null);
+                    return item is null ? null : new BulkMovieTarget(contentId, item.Movie, item.ManagedFile is not null, item.IsDownloaded);
                 },
                 contentId =>
                 {
@@ -835,8 +845,7 @@
             }
             else
             {
-                var managed = await Storage.GetManagedMoviesAsync(cancellationToken);
-                _movies = MovieLibraryService.CombineManagedMovies(_movies, managed);
+                _movies = await Library.GetMoviesAsync(cancellationToken);
                 PruneSelection();
             }
             _storage = await Storage.GetSnapshotAsync(cancellationToken);
@@ -868,8 +877,7 @@
         DownloadStatus.Searching => "Finding source",
         DownloadStatus.Downloading => "Downloading",
         DownloadStatus.Validating => "Validating file",
-        DownloadStatus.NoSources => "No cached source",
-        DownloadStatus.Failed => "Failed",
+        DownloadStatus.NoSources or DownloadStatus.Failed => "Source unavailable",
         DownloadStatus.Cancelled => "Cancelled",
         DownloadStatus.Completed => "Download complete",
         _ => "Not downloaded"

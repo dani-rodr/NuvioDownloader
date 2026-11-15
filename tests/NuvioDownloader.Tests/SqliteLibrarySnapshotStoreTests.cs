@@ -142,6 +142,21 @@ public sealed class SqliteLibrarySnapshotStoreTests
     }
 
     [Fact]
+    public async Task InitialSourceChecks_PersistRetryCountAndBackoffDeadline()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 15, 12, 0, 0, TimeSpan.Zero));
+        var store = new SqliteSourceSizeEstimateStore(database.Factory, database.Generations, Options.Create(new MediaOptions()), clock);
+        var context = store.CaptureContext();
+        await store.SaveInitialCheckAsync(new InitialSourceCheck("tt-retry", InitialSourceCheckStatus.NoSources, null, clock.GetUtcNow()), context);
+
+        var restored = (await store.GetInitialChecksAsync(["tt-retry"], context))["tt-retry"];
+
+        Assert.Equal(1, restored.RetryCount);
+        Assert.Equal(clock.GetUtcNow().AddMinutes(5), restored.NextRetryAt);
+    }
+
+    [Fact]
     public async Task Initializer_RejectsNewerDatabaseSchemaWithoutRecreatingIt()
     {
         var directory = Path.Combine(Path.GetTempPath(), "nuvio-sqlite-version-test-" + Guid.NewGuid().ToString("N"));

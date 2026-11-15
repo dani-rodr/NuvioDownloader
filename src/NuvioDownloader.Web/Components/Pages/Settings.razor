@@ -6,6 +6,7 @@
 @inject NuvioDownloader.Core.Settings.IUpdateControlClient UpdateControl
 @inject NuvioDownloader.Core.Settings.IIntegrationCredentialClient CredentialControl
 @inject NuvioDownloader.Core.Abstractions.ILibraryCheckPreferencesStore LibraryCheckPreferences
+@inject NuvioDownloader.Core.Jellyfin.IJellyfinLibrary Jellyfin
 @inject NavigationManager Navigation
 
 <PageTitle>Settings</PageTitle>
@@ -129,6 +130,35 @@
     </section>
     <section class="settings-card">
         <div class="settings-content">
+            <h2 class="h5">Jellyfin library</h2>
+            @if (_jellyfinStatus is null || _jellyfinBusy)
+            {
+                <p class="muted" role="status">@(_jellyfinBusy ? "Checking Jellyfin…" : "Loading Jellyfin status…")</p>
+            }
+            else if (!_jellyfinStatus.Configured)
+            {
+                <p class="muted" role="status">@(_jellyfinStatus.SafeError == "credential-change-pending" ? "Jellyfin cache use is paused until the credential helper confirms the change." : "Configure the Jellyfin server URL and API key above to sync local movies.")</p>
+            }
+            else
+            {
+                <p role="status">@(_jellyfinStatus.HasSnapshot ? $"{_jellyfinStatus.MovieCount} movies in the last complete snapshot." : "No complete Jellyfin snapshot yet.")
+                    @if (_jellyfinStatus.IsStale) { <span class="text-warning"> Snapshot is stale.</span> }
+                    @if (_jellyfinStatus.SafeError is not null) { <span class="text-warning"> Latest sync issue: @_jellyfinStatus.SafeError.</span> }
+                </p>
+                @if (_jellyfinStatus.LastSucceededAt is { } jellyfinSucceeded)
+                {
+                    <p class="small muted">Last complete sync: <time datetime="@jellyfinSucceeded.ToString("O")" data-local-time="@jellyfinSucceeded.ToString("O")" data-local-time-format="datetime">@jellyfinSucceeded.ToString("O")</time></p>
+                }
+                <div class="d-flex gap-2">
+                    <button class="btn btn-outline-primary" @onclick="CheckJellyfinConnectionAsync" disabled="@(!IsSecureAdminSession() || _jellyfinBusy)">Test connection</button>
+                    <button class="btn btn-primary" @onclick="SyncJellyfinAsync" disabled="@(!IsSecureAdminSession() || _jellyfinBusy)">Sync now</button>
+                </div>
+            }
+            @if (_jellyfinMessage is not null) { <p class="small mt-2" role="status">@_jellyfinMessage</p> }
+        </div>
+    </section>
+    <section class="settings-card">
+        <div class="settings-content">
             <h2 class="h5">Application updates</h2>
             <div class="form-check form-switch mb-3">
                 <input id="auto-updates" class="form-check-input" type="checkbox" @bind="_automaticUpdatesEnabled" disabled="@(!_status.HelperAvailable || _settingsCorrupt)" />
@@ -205,6 +235,9 @@
     private bool _clearAioUserPassword;
     private bool _clearJellyfinBaseUrl;
     private bool _clearJellyfinApiKey;
+    private NuvioDownloader.Core.Jellyfin.JellyfinSyncStatus? _jellyfinStatus;
+    private bool _jellyfinBusy;
+    private string? _jellyfinMessage;
 
     protected override async Task OnInitializedAsync()
     {
@@ -222,6 +255,35 @@
             _libraryCheckMessage = "The saved library-check interval is unavailable or invalid.";
         }
         await RefreshStatusAsync();
+        await RefreshJellyfinStatusAsync();
+    }
+
+    private async Task RefreshJellyfinStatusAsync() => _jellyfinStatus = await Jellyfin.GetStatusAsync();
+
+    private async Task CheckJellyfinConnectionAsync()
+    {
+        if (!IsSecureAdminSession() || _jellyfinBusy) return;
+        _jellyfinBusy = true; _jellyfinMessage = null;
+        try
+        {
+            var result = await Jellyfin.TestConnectionAsync();
+            _jellyfinMessage = result.Succeeded ? "Jellyfin connection succeeded." : $"Connection unavailable ({result.SafeError}).";
+        }
+        catch { _jellyfinMessage = "Jellyfin connection check could not be completed."; }
+        finally { await RefreshJellyfinStatusAsync(); _jellyfinBusy = false; }
+    }
+
+    private async Task SyncJellyfinAsync()
+    {
+        if (!IsSecureAdminSession() || _jellyfinBusy) return;
+        _jellyfinBusy = true; _jellyfinMessage = null;
+        try
+        {
+            var result = await Jellyfin.SyncAsync();
+            _jellyfinMessage = result.Succeeded ? $"Jellyfin snapshot updated: {result.MovieCount} movies." : $"Sync unavailable ({result.SafeError}); previous complete snapshot was retained.";
+        }
+        catch { _jellyfinMessage = "Jellyfin sync could not be completed; the previous snapshot remains available."; }
+        finally { await RefreshJellyfinStatusAsync(); _jellyfinBusy = false; }
     }
 
     private async Task SaveLibraryCheckIntervalAsync()

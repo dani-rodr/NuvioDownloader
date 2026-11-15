@@ -104,6 +104,7 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.Property(check => check.SourceGeneration).HasMaxLength(128);
             entity.Property(check => check.Status).HasMaxLength(24).IsRequired();
             entity.Property(check => check.CheckedAt).HasConversion(UtcTicksConverter);
+            entity.Property(check => check.NextRetryAt).HasConversion(NullableUtcTicksConverter);
         });
         modelBuilder.Entity<ApplicationSettingsRow>(entity =>
         {
@@ -179,7 +180,6 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.Property(row => row.ReleaseInfo).HasMaxLength(256).IsRequired();
             entity.Property(row => row.PosterTag).HasMaxLength(256);
             entity.Property(row => row.Description).HasMaxLength(8192);
-            entity.Property(row => row.ItemPath).HasMaxLength(4096);
             entity.Property(row => row.AddedAt).HasConversion(UtcTicksConverter);
             entity.Property(row => row.SyncedAt).HasConversion(UtcTicksConverter);
         });
@@ -276,6 +276,8 @@ internal sealed class InitialSourceCheckRow
     public string Status { get; set; } = string.Empty;
     public long? SizeBytes { get; set; }
     public DateTimeOffset CheckedAt { get; set; }
+    public int RetryCount { get; set; }
+    public DateTimeOffset? NextRetryAt { get; set; }
 }
 
 internal sealed class ApplicationSettingsRow
@@ -350,7 +352,6 @@ internal sealed class JellyfinMovieRow
     public DateTimeOffset AddedAt { get; set; }
     public string? PosterTag { get; set; }
     public string? Description { get; set; }
-    public string? ItemPath { get; set; }
     public DateTimeOffset SyncedAt { get; set; }
 }
 
