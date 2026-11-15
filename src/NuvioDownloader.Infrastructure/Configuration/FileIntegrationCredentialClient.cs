@@ -13,8 +13,7 @@ public sealed class FileIntegrationCredentialClient(
     private static readonly HashSet<string> AllowedKeys = new(StringComparer.Ordinal)
     {
         "NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY",
-        "AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD",
-        "JELLYFIN_BASE_URL", "JELLYFIN_API_KEY"
+        "AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD"
     };
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -71,8 +70,7 @@ public sealed class FileIntegrationCredentialClient(
                 var changedKeys = changes.Keys.Concat(clear).ToHashSet(StringComparer.Ordinal);
                 var libraryChanged = changedKeys.Overlaps(["NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY"]);
             var sourcesChanged = changedKeys.Overlaps(["AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD"]);
-            var jellyfinChanged = changedKeys.Overlaps(["JELLYFIN_BASE_URL", "JELLYFIN_API_KEY"]);
-            generations.BeginCredentialChange(requestId, libraryChanged, sourcesChanged, jellyfinChanged);
+            generations.BeginCredentialChange(requestId, libraryChanged, sourcesChanged);
                 File.Move(temporary, destination);
             }
             finally

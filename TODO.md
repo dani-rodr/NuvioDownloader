@@ -26,7 +26,7 @@
 
 ## Movies, Settings, Logs, and safe updates
 
-- [x] Keep administrator login credentials env-only; optional Jellyfin credential settings use a separate allowlisted, write-only helper path. Home Assistant integration remains out of scope.
+- [x] Keep administrator login credentials env-only; Nuvio/AIOStreams credential settings use the restricted write-only helper path. Home Assistant integration remains out of scope.
 - [x] Add bounded redacted structured application events and Logs view.
 - [x] Rename the library page to Movies and add Settings/Logs navigation.
 - [x] Add env-only administrator login credentials and reject login over untrusted HTTP.
@@ -90,7 +90,8 @@
 ## Optional Jellyfin movie-library integration
 
 - [x] Add a generation-scoped, transactional, paginated Jellyfin filesystem-movie snapshot with bounded responses, retained complete snapshots on failure, startup/periodic/manual sync, and safe connection status.
-- [x] Add Jellyfin URL/key entry through the restricted updater helper and fence Jellyfin cache use until the exact credential acknowledgment is resolved.
+- [x] Add Jellyfin URL/key entry through the restricted updater helper and fence Jellyfin cache use until the exact credential acknowledgment is resolved (legacy implementation).
+- [ ] Move only Jellyfin URL/API key to encrypted SQLite with an explicit one-time legacy import, fail-closed clear semantics, and separately protected Data Protection keys; diagnose 401 as rejected API key. Do not migrate other integrations or deploy without explicit rollout authorization.
 - [x] Merge Nuvio, Jellyfin, and app-managed movies using exact IMDb IDs; expose All/Nuvio-saved/Downloaded views and prevent downloads for movies already available locally.
 - [x] Add persisted capped-backoff source retries with bounded concurrency, selected-movie storage projection, and best-effort targeted Jellyfin publication notification with a coalesced scan fallback.
 - [x] Add focused tests for movie merging, retry persistence/backoff, credential fencing, repeat-sync replacement, and preservation of complete snapshots after invalid responses.

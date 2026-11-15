@@ -99,6 +99,20 @@ builder.Services.AddScoped<MovieLibraryService>();
 var stateRoot = Path.GetFullPath(builder.Configuration["APP_STATE_DIR"] ?? "./data/state");
 var dataProtectionKeys = Path.Combine(stateRoot, "keys");
 Directory.CreateDirectory(dataProtectionKeys);
+var keyDirectoryInfo = new DirectoryInfo(dataProtectionKeys);
+if (keyDirectoryInfo.LinkTarget is not null || (keyDirectoryInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+    throw new InvalidOperationException("The application key-storage directory is unsafe.");
+if (OperatingSystem.IsLinux())
+{
+    File.SetUnixFileMode(dataProtectionKeys, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    foreach (var keyFile in Directory.EnumerateFiles(dataProtectionKeys))
+    {
+        var info = new FileInfo(keyFile);
+        if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("The application key-storage directory contains an unsafe entry.");
+        File.SetUnixFileMode(keyFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    }
+}
 builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeys));
 
 var app = builder.Build();

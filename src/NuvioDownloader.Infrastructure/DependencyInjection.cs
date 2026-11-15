@@ -75,6 +75,7 @@ public static class DependencyInjection
             options.MediaRoot = configuration["MEDIA_ROOT"] ?? "./data/media/movies";
             options.JellyfinMediaRoot = configuration["JELLYFIN_MEDIA_ROOT"] ?? "/media/movies";
         });
+        services.AddSingleton<NuvioDownloader.Core.Jellyfin.IJellyfinConfigurationStore, SqliteJellyfinConfigurationStore>();
         services.Configure<MaintenanceControlOptions>(options =>
         {
             options.RequestPath = configuration["APP_MAINTENANCE_REQUEST_PATH"]

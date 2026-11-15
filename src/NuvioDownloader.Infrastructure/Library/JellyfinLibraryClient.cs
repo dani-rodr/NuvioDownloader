@@ -3,9 +3,11 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using NuvioDownloader.Core.Jellyfin;
+using NuvioDownloader.Core.Logging;
 using NuvioDownloader.Infrastructure.Configuration;
 
 namespace NuvioDownloader.Infrastructure.Library;
@@ -14,7 +16,8 @@ public sealed class JellyfinLibraryClient(
     IHttpClientFactory clients,
     IDbContextFactory<LibraryDbContext> contexts,
     IOptions<JellyfinOptions> options,
-    CacheGenerationStore generations,
+    IJellyfinConfigurationStore configurationStore,
+    IApplicationEventLog eventLog,
     TimeProvider clock) : IJellyfinLibrary
 {
     private const int PageSize = 200;
@@ -26,27 +29,34 @@ public sealed class JellyfinLibraryClient(
     private readonly SemaphoreSlim _notificationGate = new(1, 1);
     private DateTimeOffset _lastFullScanAt = DateTimeOffset.MinValue;
     private JellyfinOptions Options => options.Value;
-    private bool Configured => !string.IsNullOrWhiteSpace(Options.BaseUrl) && !string.IsNullOrWhiteSpace(Options.ApiKey) && generations.IsJellyfinTrusted;
 
     public async Task<IReadOnlyList<JellyfinMovie>> GetMoviesAsync(CancellationToken cancellationToken = default)
     {
-        if (!Configured) return [];
-        var generation = generations.Current.JellyfinGeneration;
+        var configuration = await configurationStore.GetActiveAsync(cancellationToken);
+        if (configuration.Configuration is null) return [];
+        var generation = configuration.Generation;
         await using var db = await contexts.CreateDbContextAsync(cancellationToken);
         var rows = await db.JellyfinMovies.AsNoTracking()
             .Where(row => row.Generation == generation)
             .OrderByDescending(row => row.AddedAt).ToArrayAsync(cancellationToken);
-        if (!Configured || generations.Current.JellyfinGeneration != generation) return [];
+        var current = await configurationStore.GetActiveAsync(cancellationToken);
+        if (current.Configuration is null || current.Generation != generation) return [];
         return rows.Select(ToMovie).ToArray();
     }
 
     public async Task<JellyfinSyncStatus> GetStatusAsync(CancellationToken cancellationToken = default)
     {
-        if (!Configured) return new(false, false, false, null, null, generations.IsJellyfinTrusted ? null : "credential-change-pending", 0);
+        var configuration = await configurationStore.GetActiveAsync(cancellationToken);
+        if (configuration.Configuration is null)
+            return new(false, false, false, null, null,
+                configuration.SafeError ?? (configuration.IsAwaitingLegacyAcknowledgment ? "credential-change-pending" : "not-configured"), 0);
         await using var db = await contexts.CreateDbContextAsync(cancellationToken);
         var state = await db.JellyfinSyncState.AsNoTracking().SingleOrDefaultAsync(row => row.Id == 1, cancellationToken);
-        if (!Configured) return new(false, false, false, null, null, generations.IsJellyfinTrusted ? null : "credential-change-pending", 0);
-        if (state is null || state.Generation != generations.Current.JellyfinGeneration)
+        var current = await configurationStore.GetActiveAsync(cancellationToken);
+        if (current.Configuration is null || current.Generation != configuration.Generation)
+            return new(false, false, false, null, null,
+                current.SafeError ?? (current.IsAwaitingLegacyAcknowledgment ? "credential-change-pending" : "not-configured"), 0);
+        if (state is null || state.Generation != configuration.Generation)
             return new(true, false, false, null, null, null, 0);
         return new(true, state.LastSucceededAt is not null, state.LastSucceededAt is null || state.LastSucceededAt < clock.GetUtcNow().AddMinutes(-30),
             state.LastSucceededAt, state.LastAttemptAt, state.SafeError, state.MovieCount);
@@ -54,12 +64,16 @@ public sealed class JellyfinLibraryClient(
 
     public async Task<JellyfinSyncResult> SyncAsync(CancellationToken cancellationToken = default)
     {
-        if (!Configured) return new(false, 0, generations.IsJellyfinTrusted ? "not-configured" : "credential-change-pending", null);
+        var configuration = await configurationStore.GetActiveAsync(cancellationToken);
+        if (configuration.Configuration is null)
+            return new(false, 0, configuration.SafeError ?? (configuration.IsAwaitingLegacyAcknowledgment ? "credential-change-pending" : "not-configured"), null);
         await _syncGate.WaitAsync(cancellationToken);
         try
         {
-            var generation = generations.Current.JellyfinGeneration;
-            if (!Configured) return new(false, 0, "credential-change-pending", null);
+            var generation = configuration.Generation;
+            var current = await configurationStore.GetActiveAsync(cancellationToken);
+            if (current.Configuration is null || current.Generation != generation)
+                return new(false, 0, "configuration-changed", null);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromMinutes(10));
             var syncToken = timeout.Token;
@@ -67,8 +81,8 @@ public sealed class JellyfinLibraryClient(
             await UpdateAttemptAsync(generation, started, syncToken);
             try
             {
-                await TestConnectionCoreAsync(syncToken);
-                var movies = await FetchAllMoviesAsync(syncToken);
+                await TestConnectionCoreAsync(configuration.Configuration, syncToken);
+                var movies = await FetchAllMoviesAsync(configuration.Configuration, syncToken);
                 var completed = clock.GetUtcNow();
                 await ReplaceSnapshotAsync(movies, generation, completed, syncToken);
                 return new(true, movies.Count, null, completed);
@@ -81,13 +95,15 @@ public sealed class JellyfinLibraryClient(
             }
             catch (HttpRequestException exception)
             {
-                var error = exception.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? "authentication-failed" : "server-unavailable";
+                var error = SafeErrorFor(exception.StatusCode);
                 await RecordFailureAsync(generation, error, cancellationToken);
+                await LogFailureAsync("jellyfin.sync-failed", error, cancellationToken);
                 return new(false, 0, error, null);
             }
             catch (Exception exception) when (exception is JsonException or InvalidDataException or FormatException or UriFormatException)
             {
                 await RecordFailureAsync(generation, "invalid-library-response", cancellationToken);
+                await LogFailureAsync("jellyfin.sync-failed", "invalid-library-response", cancellationToken);
                 return new(false, 0, "invalid-library-response", null);
             }
         }
@@ -96,19 +112,37 @@ public sealed class JellyfinLibraryClient(
 
     public async Task<JellyfinConnectionResult> TestConnectionAsync(CancellationToken cancellationToken = default)
     {
-        if (!Configured) return new(false, generations.IsJellyfinTrusted ? "not-configured" : "credential-change-pending");
-        try { await TestConnectionCoreAsync(cancellationToken); return new(true, null); }
+        try
+        {
+            var configuration = await configurationStore.GetActiveAsync(cancellationToken);
+            if (configuration.Configuration is null)
+                return new(false, configuration.SafeError ?? (configuration.IsAwaitingLegacyAcknowledgment ? "credential-change-pending" : "not-configured"));
+            await TestConnectionCoreAsync(configuration.Configuration, cancellationToken);
+            return new(true, null);
+        }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (HttpRequestException exception)
         {
-            return new(false, exception.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? "authentication-failed" : "server-unavailable");
+            var reason = SafeErrorFor(exception.StatusCode);
+            await LogFailureAsync("jellyfin.connection-check-failed", reason, cancellationToken);
+            return new(false, reason);
         }
-        catch (TaskCanceledException) { return new(false, "request-timeout"); }
+        catch (TaskCanceledException)
+        {
+            await LogFailureAsync("jellyfin.connection-check-failed", "request-timeout", cancellationToken);
+            return new(false, "request-timeout");
+        }
+        catch (CryptographicException)
+        {
+            await LogFailureAsync("jellyfin.connection-check-failed", "configuration-unreadable", cancellationToken);
+            return new(false, "configuration-unreadable");
+        }
     }
 
     public async Task NotifyMovieCreatedAsync(string managedPath, CancellationToken cancellationToken = default)
     {
-        if (!Configured) return;
+        var configuration = await configurationStore.GetActiveAsync(cancellationToken);
+        if (configuration.Configuration is null) return;
         var mediaRoot = Path.GetFullPath(Options.MediaRoot);
         var fullPath = Path.GetFullPath(managedPath);
         var relative = Path.GetRelativePath(mediaRoot, fullPath);
@@ -127,7 +161,7 @@ public sealed class JellyfinLibraryClient(
             {
                 try
                 {
-                    using var response = await SendAsync(HttpMethod.Post, "/Library/Media/Updated", JsonSerializer.Serialize(new
+                    using var response = await SendAsync(configuration.Configuration, HttpMethod.Post, "/Library/Media/Updated", JsonSerializer.Serialize(new
                     {
                         Updates = new[] { new { Path = jellyfinPath, UpdateType = "Created" } }
                     }, JsonOptions), cancellationToken);
@@ -137,7 +171,7 @@ public sealed class JellyfinLibraryClient(
                 {
                     if (_lastFullScanAt < clock.GetUtcNow().AddMinutes(-2))
                     {
-                        using var response = await SendAsync(HttpMethod.Post, "/Library/Refresh", null, cancellationToken);
+                        using var response = await SendAsync(configuration.Configuration, HttpMethod.Post, "/Library/Refresh", null, cancellationToken);
                         _lastFullScanAt = clock.GetUtcNow();
                     }
                     return;
@@ -151,12 +185,12 @@ public sealed class JellyfinLibraryClient(
         finally { _notificationGate.Release(); }
     }
 
-    private async Task TestConnectionCoreAsync(CancellationToken cancellationToken)
+    private async Task TestConnectionCoreAsync(JellyfinServerConfiguration configuration, CancellationToken cancellationToken)
     {
-        using var response = await SendAsync(HttpMethod.Get, "/System/Info", null, cancellationToken);
+        using var response = await SendAsync(configuration, HttpMethod.Get, "/System/Info", null, cancellationToken);
     }
 
-    private async Task<List<JellyfinMovie>> FetchAllMoviesAsync(CancellationToken cancellationToken)
+    private async Task<List<JellyfinMovie>> FetchAllMoviesAsync(JellyfinServerConfiguration configuration, CancellationToken cancellationToken)
     {
         var result = new List<JellyfinMovie>();
         var offset = 0;
@@ -165,7 +199,7 @@ public sealed class JellyfinLibraryClient(
         while (true)
         {
             var path = $"/Items?recursive=true&includeItemTypes=Movie&locationTypes=FileSystem&isVirtualItem=false&fields=ProviderIds,Overview,DateCreated&startIndex={offset}&limit={PageSize}&enableTotalRecordCount=true";
-            using var response = await SendAsync(HttpMethod.Get, path, null, cancellationToken, readBody: true);
+            using var response = await SendAsync(configuration, HttpMethod.Get, path, null, cancellationToken, readBody: true);
             var pageBytes = await ReadBoundedBodyAsync(response.Content, cancellationToken);
             snapshotBytes += pageBytes.Length;
             if (snapshotBytes > MaximumSnapshotBytes)
@@ -221,9 +255,9 @@ public sealed class JellyfinLibraryClient(
         return true;
     }
 
-    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string relativePath, string? body, CancellationToken cancellationToken, bool readBody = false)
+    private async Task<HttpResponseMessage> SendAsync(JellyfinServerConfiguration configuration, HttpMethod method, string relativePath, string? body, CancellationToken cancellationToken, bool readBody = false)
     {
-        var baseUri = new Uri(Options.BaseUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        var baseUri = new Uri(configuration.BaseUrl.TrimEnd('/') + "/", UriKind.Absolute);
         if (baseUri.Scheme is not ("https" or "http") || !string.IsNullOrEmpty(baseUri.UserInfo)
             || !string.IsNullOrEmpty(baseUri.Query) || !string.IsNullOrEmpty(baseUri.Fragment) || baseUri.AbsolutePath != "/")
             throw new InvalidOperationException("The Jellyfin server URL is invalid.");
@@ -231,16 +265,11 @@ public sealed class JellyfinLibraryClient(
         if (requestUri.Host != baseUri.Host || requestUri.Port != baseUri.Port || requestUri.Scheme != baseUri.Scheme)
             throw new InvalidOperationException("The Jellyfin request path is invalid.");
         using var request = new HttpRequestMessage(method, requestUri);
-        request.Headers.TryAddWithoutValidation("X-Emby-Token", Options.ApiKey);
+        request.Headers.TryAddWithoutValidation("X-Emby-Token", configuration.ApiKey);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         var response = await clients.CreateClient("jellyfin").SendAsync(request,
             readBody ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, cancellationToken);
-        if (response.StatusCode is >= HttpStatusCode.MovedPermanently and <= HttpStatusCode.PermanentRedirect)
-        {
-            response.Dispose();
-            throw new HttpRequestException("Jellyfin redirected the request; credentials were not forwarded.");
-        }
         if (!response.IsSuccessStatusCode)
         {
             var status = response.StatusCode;
@@ -283,7 +312,8 @@ public sealed class JellyfinLibraryClient(
 
     private async Task RecordFailureAsync(string generation, string error, CancellationToken cancellationToken)
     {
-        if (!generations.IsJellyfinTrusted || generations.Current.JellyfinGeneration != generation) return;
+        var configuration = await configurationStore.GetActiveAsync(cancellationToken);
+        if (configuration.Generation != generation) return;
         await using var db = await contexts.CreateDbContextAsync(cancellationToken);
         var state = await db.JellyfinSyncState.SingleOrDefaultAsync(row => row.Id == 1, cancellationToken);
         if (state is null) db.JellyfinSyncState.Add(new JellyfinSyncStateRow
@@ -294,7 +324,8 @@ public sealed class JellyfinLibraryClient(
 
     private async Task ReplaceSnapshotAsync(IReadOnlyList<JellyfinMovie> movies, string generation, DateTimeOffset syncedAt, CancellationToken cancellationToken)
     {
-        if (!generations.IsJellyfinTrusted || generations.Current.JellyfinGeneration != generation)
+        var current = await configurationStore.GetActiveAsync(cancellationToken);
+        if (current.Configuration is null || current.Generation != generation)
             throw new InvalidOperationException("Jellyfin credentials changed during synchronization.");
         await using var db = await contexts.CreateDbContextAsync(cancellationToken);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
@@ -314,7 +345,8 @@ public sealed class JellyfinLibraryClient(
             state.LastAttemptAt = syncedAt; state.SafeError = null; state.MovieCount = movies.Count;
         }
         await db.SaveChangesAsync(cancellationToken);
-        if (!generations.IsJellyfinTrusted || generations.Current.JellyfinGeneration != generation)
+        current = await configurationStore.GetActiveAsync(cancellationToken);
+        if (current.Configuration is null || current.Generation != generation)
         {
             await transaction.RollbackAsync(cancellationToken);
             throw new InvalidOperationException("Jellyfin credentials changed during synchronization.");
@@ -331,4 +363,42 @@ public sealed class JellyfinLibraryClient(
 
     private static JellyfinMovie ToMovie(JellyfinMovieRow row) => new(row.ContentId, row.ItemId, row.Title,
         row.ReleaseInfo, row.AddedAt, row.PosterTag, row.Description, row.SyncedAt);
+
+    private async Task LogFailureAsync(string code, string safeError, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await eventLog.WriteAsync("Warning", code, SafeMessage(safeError), cancellationToken: cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch { }
+    }
+
+    private static string SafeErrorFor(HttpStatusCode? statusCode)
+    {
+        if (statusCode is null) return "server-unavailable";
+        if ((int)statusCode >= 500) return "server-error";
+        return statusCode switch
+        {
+            HttpStatusCode.Unauthorized => "api-key-rejected",
+            HttpStatusCode.Forbidden => "access-denied",
+            HttpStatusCode.NotFound => "server-path-not-found",
+            HttpStatusCode.MovedPermanently or HttpStatusCode.Redirect or HttpStatusCode.RedirectMethod or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect => "redirect-blocked",
+            _ => "request-rejected"
+        };
+    }
+
+    private static string SafeMessage(string reason) => reason switch
+    {
+        "api-key-rejected" => "Jellyfin rejected the configured API key (HTTP 401). Check that the key is valid and belongs to this server.",
+        "access-denied" => "Jellyfin denied access (HTTP 403). Check the API key permissions and server access policy.",
+        "server-path-not-found" => "Jellyfin returned HTTP 404. Check that the configured URL points to the Jellyfin server root.",
+        "redirect-blocked" => "Jellyfin redirected the API request. Configure the final Jellyfin server URL directly; credentials are not forwarded across redirects.",
+        "request-rejected" => "Jellyfin rejected the API request. Check the server URL and API key permissions.",
+        "server-error" => "Jellyfin returned a server error. Check Jellyfin server availability and logs.",
+        "request-timeout" => "Jellyfin did not respond before the request timed out.",
+        "invalid-library-response" => "Jellyfin returned an incomplete or invalid movie-library response; the previous snapshot was retained.",
+        "configuration-unreadable" => "The encrypted Jellyfin configuration could not be read. Check the application protection-key storage; no configuration values were logged.",
+        _ => "The Jellyfin server could not be reached. Check network connectivity and the configured server URL."
+    };
 }

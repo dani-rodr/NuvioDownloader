@@ -29,6 +29,8 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
     internal DbSet<LegacyStateImportRow> LegacyStateImports => Set<LegacyStateImportRow>();
     internal DbSet<JellyfinMovieRow> JellyfinMovies => Set<JellyfinMovieRow>();
     internal DbSet<JellyfinSyncStateRow> JellyfinSyncState => Set<JellyfinSyncStateRow>();
+    internal DbSet<JellyfinConfigurationRow> JellyfinConfiguration => Set<JellyfinConfigurationRow>();
+    internal DbSet<JellyfinConfigurationStateRow> JellyfinConfigurationState => Set<JellyfinConfigurationStateRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -192,6 +194,22 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.Property(row => row.LastAttemptAt).HasConversion(NullableUtcTicksConverter);
             entity.Property(row => row.LastSucceededAt).HasConversion(NullableUtcTicksConverter);
             entity.Property(row => row.SafeError).HasMaxLength(64);
+        });
+        modelBuilder.Entity<JellyfinConfigurationRow>(entity =>
+        {
+            entity.ToTable("JellyfinConfiguration");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).ValueGeneratedNever();
+            entity.Property(row => row.EncryptedPayload).IsRequired();
+            entity.Property(row => row.UpdatedAt).HasConversion(UtcTicksConverter);
+        });
+        modelBuilder.Entity<JellyfinConfigurationStateRow>(entity =>
+        {
+            entity.ToTable("JellyfinConfigurationState");
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).ValueGeneratedNever();
+            entity.Property(row => row.Generation).HasMaxLength(128).IsRequired();
+            entity.Property(row => row.LegacyImportCompletedAt).HasConversion(NullableUtcTicksConverter);
         });
     }
 
@@ -363,4 +381,18 @@ internal sealed class JellyfinSyncStateRow
     public DateTimeOffset? LastSucceededAt { get; set; }
     public string? SafeError { get; set; }
     public int MovieCount { get; set; }
+}
+
+internal sealed class JellyfinConfigurationRow
+{
+    public int Id { get; set; } = 1;
+    public byte[] EncryptedPayload { get; set; } = [];
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+internal sealed class JellyfinConfigurationStateRow
+{
+    public int Id { get; set; } = 1;
+    public string Generation { get; set; } = string.Empty;
+    public DateTimeOffset? LegacyImportCompletedAt { get; set; }
 }

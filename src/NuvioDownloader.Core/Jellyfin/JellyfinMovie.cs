@@ -22,6 +22,32 @@ public sealed record JellyfinSyncStatus(
 public sealed record JellyfinSyncResult(bool Succeeded, int MovieCount, string? SafeError, DateTimeOffset? CompletedAt);
 public sealed record JellyfinConnectionResult(bool Succeeded, string? SafeError);
 
+public sealed record JellyfinServerConfiguration(string BaseUrl, string ApiKey);
+
+public sealed record JellyfinConfigurationStatus(
+    bool Configured,
+    bool DatabaseConfigured,
+    bool LegacyConfigurationAvailable,
+    bool LegacyImportCompleted,
+    bool IsAwaitingLegacyAcknowledgment,
+    string? SafeError = null);
+
+public sealed record JellyfinConfigurationSnapshot(
+    JellyfinServerConfiguration? Configuration,
+    string Generation,
+    bool LegacyImportCompleted,
+    bool IsAwaitingLegacyAcknowledgment,
+    string? SafeError = null);
+
+public interface IJellyfinConfigurationStore
+{
+    Task<JellyfinConfigurationSnapshot> GetActiveAsync(CancellationToken cancellationToken = default);
+    Task<JellyfinConfigurationStatus> GetStatusAsync(CancellationToken cancellationToken = default);
+    Task SaveAsync(JellyfinServerConfiguration configuration, CancellationToken cancellationToken = default);
+    Task ImportLegacyAsync(CancellationToken cancellationToken = default);
+    Task ClearAsync(CancellationToken cancellationToken = default);
+}
+
 public interface IJellyfinLibrary
 {
     Task<IReadOnlyList<JellyfinMovie>> GetMoviesAsync(CancellationToken cancellationToken = default);

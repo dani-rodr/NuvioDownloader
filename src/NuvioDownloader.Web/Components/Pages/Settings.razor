@@ -1,4 +1,5 @@
 @page "/settings"
+@using System.Security.Cryptography
 @rendermode InteractiveServer
 @attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
 @inject IConfiguration Configuration
@@ -7,6 +8,7 @@
 @inject NuvioDownloader.Core.Settings.IIntegrationCredentialClient CredentialControl
 @inject NuvioDownloader.Core.Abstractions.ILibraryCheckPreferencesStore LibraryCheckPreferences
 @inject NuvioDownloader.Core.Jellyfin.IJellyfinLibrary Jellyfin
+@inject NuvioDownloader.Core.Jellyfin.IJellyfinConfigurationStore JellyfinConfiguration
 @inject NavigationManager Navigation
 @inject Microsoft.JSInterop.IJSRuntime JavaScript
 
@@ -52,7 +54,6 @@
             <ul class="list-unstyled mb-0">
                 <li>Nuvio email: @Configured("NUVIO_EMAIL") · password: @Configured("NUVIO_PASSWORD") · API key: @Configured("NUVIO_API_KEY")</li>
                 <li>AIOStreams: @Configured("AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD")</li>
-                <li>Jellyfin server: @Configured("JELLYFIN_BASE_URL") · API key: @Configured("JELLYFIN_API_KEY")</li>
             </ul>
             @if (_status.CredentialEditorAvailable && IsSecureAdminSession())
             {
@@ -76,22 +77,6 @@
                             <ClearField @bind-Value="_clearNuvioApiKey" Label="Clear Nuvio API key" />
                         </div>
                     </div>
-                    </fieldset>
-                    <fieldset class="settings-card">
-                        <legend>Jellyfin</legend>
-                        <div class="row g-3">
-                            <div class="col-md-6">
-                                <label class="form-label" for="jellyfin-url">Server URL</label>
-                                <input id="jellyfin-url" class="form-control" type="url" autocomplete="off" @bind="_jellyfinBaseUrl" placeholder="https://jellyfin.example" />
-                                <ClearField @bind-Value="_clearJellyfinBaseUrl" Label="Clear Jellyfin server URL" />
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label" for="jellyfin-key">API key</label>
-                                <input id="jellyfin-key" class="form-control" type="password" autocomplete="new-password" @bind="_jellyfinApiKey" />
-                                <ClearField @bind-Value="_clearJellyfinApiKey" Label="Clear Jellyfin API key" />
-                            </div>
-                        </div>
-                        <p class="small muted mt-2 mb-0">The URL must point to the Jellyfin server root. The API key is write-only and sent only through the restricted configuration helper.</p>
                     </fieldset>
                     <fieldset class="settings-card">
                         <legend>AIOStreams</legend>
@@ -132,19 +117,57 @@
     <section class="settings-card">
         <div class="settings-content">
             <h2 class="h5">Jellyfin library</h2>
+            @if (_jellyfinConfiguration is null)
+            {
+                <p class="muted" role="status">Loading Jellyfin configuration status…</p>
+            }
+            else
+            {
+                <p class="small muted">Configuration: @(_jellyfinConfiguration.DatabaseConfigured ? "encrypted in SQLite" : _jellyfinConfiguration.Configured ? "legacy environment settings" : "not configured").</p>
+                @if (!_jellyfinConfiguration.LegacyImportCompleted && _jellyfinConfiguration.LegacyConfigurationAvailable)
+                {
+                    <p class="small">Existing Jellyfin settings can be imported once into encrypted SQLite. This does not remove or modify `.env`.</p>
+                    <button class="btn btn-outline-primary mb-3" @onclick="ImportLegacyJellyfinAsync" disabled="@(!IsSecureAdminSession() || _jellyfinBusy || _jellyfinConfiguration.IsAwaitingLegacyAcknowledgment)">Import existing Jellyfin settings</button>
+                }
+                @if (_jellyfinConfiguration.SafeError is not null)
+                {
+                    <p class="text-danger" role="alert">@JellyfinErrorMessage(_jellyfinConfiguration.SafeError)</p>
+                }
+                @if (_jellyfinConfiguration.IsAwaitingLegacyAcknowledgment)
+                {
+                    <p class="text-warning" role="status">An earlier helper credential change is still awaiting its exact acknowledgment. Resolve that change before importing or saving database settings.</p>
+                }
+                <form class="mb-3" @onsubmit="SaveJellyfinConfigurationAsync" @onsubmit:preventDefault>
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label" for="jellyfin-url">Server URL</label>
+                            <input id="jellyfin-url" class="form-control" type="url" autocomplete="url" @bind="_jellyfinBaseUrl" placeholder="http://jellyfin.example:8096" />
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label" for="jellyfin-key">API key (write-only)</label>
+                            <input id="jellyfin-key" class="form-control" type="password" autocomplete="new-password" @bind="_jellyfinApiKey" />
+                        </div>
+                    </div>
+                    <p class="small muted mt-2">Blank fields preserve their current values. The API key is encrypted before it is stored in SQLite; it is never returned to the browser.</p>
+                    <div class="d-flex gap-2 flex-wrap">
+                        <button class="btn btn-primary" type="submit" disabled="@(!IsSecureAdminSession() || _jellyfinBusy || _jellyfinConfiguration.IsAwaitingLegacyAcknowledgment)">Save Jellyfin settings</button>
+                        <button class="btn btn-outline-danger" type="button" @onclick="ClearJellyfinConfigurationAsync" disabled="@(!IsSecureAdminSession() || _jellyfinBusy || !_jellyfinConfiguration.Configured || _jellyfinConfiguration.IsAwaitingLegacyAcknowledgment)">Clear Jellyfin settings</button>
+                    </div>
+                </form>
+            }
             @if (_jellyfinStatus is null || _jellyfinBusy)
             {
                 <p class="muted" role="status">@(_jellyfinBusy ? "Checking Jellyfin…" : "Loading Jellyfin status…")</p>
             }
             else if (!_jellyfinStatus.Configured)
             {
-                <p class="muted" role="status">@(_jellyfinStatus.SafeError == "credential-change-pending" ? "Jellyfin cache use is paused until the credential helper confirms the change." : "Configure the Jellyfin server URL and API key above to sync local movies.")</p>
+                <p class="muted" role="status">@JellyfinErrorMessage(_jellyfinStatus.SafeError ?? "not-configured")</p>
             }
             else
             {
                 <p role="status">@(_jellyfinStatus.HasSnapshot ? $"{_jellyfinStatus.MovieCount} movies in the last complete snapshot." : "No complete Jellyfin snapshot yet.")
                     @if (_jellyfinStatus.IsStale) { <span class="text-warning"> Snapshot is stale.</span> }
-                    @if (_jellyfinStatus.SafeError is not null) { <span class="text-warning"> Latest sync issue: @_jellyfinStatus.SafeError.</span> }
+                    @if (_jellyfinStatus.SafeError is not null) { <span class="text-warning"> Latest sync issue: @JellyfinErrorMessage(_jellyfinStatus.SafeError)</span> }
                 </p>
                 @if (_jellyfinStatus.LastSucceededAt is { } jellyfinSucceeded)
                 {
@@ -235,9 +258,8 @@
     private bool _clearAioManifestUrl;
     private bool _clearAioUserUuid;
     private bool _clearAioUserPassword;
-    private bool _clearJellyfinBaseUrl;
-    private bool _clearJellyfinApiKey;
     private NuvioDownloader.Core.Jellyfin.JellyfinSyncStatus? _jellyfinStatus;
+    private NuvioDownloader.Core.Jellyfin.JellyfinConfigurationStatus? _jellyfinConfiguration;
     private bool _jellyfinBusy;
     private string? _jellyfinMessage;
 
@@ -260,7 +282,88 @@
         await RefreshJellyfinStatusAsync();
     }
 
-    private async Task RefreshJellyfinStatusAsync() => _jellyfinStatus = await Jellyfin.GetStatusAsync();
+    private async Task RefreshJellyfinStatusAsync()
+    {
+        _jellyfinStatus = await Jellyfin.GetStatusAsync();
+        _jellyfinConfiguration = await JellyfinConfiguration.GetStatusAsync();
+    }
+
+    private async Task ImportLegacyJellyfinAsync()
+    {
+        if (!IsSecureAdminSession() || _jellyfinBusy || _jellyfinConfiguration?.LegacyConfigurationAvailable != true) return;
+        _jellyfinBusy = true;
+        _jellyfinMessage = null;
+        try
+        {
+            await JellyfinConfiguration.ImportLegacyAsync();
+            _jellyfinMessage = "Existing Jellyfin settings were encrypted and imported into SQLite. The legacy .env values were left unchanged.";
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or CryptographicException)
+        {
+            _jellyfinMessage = exception is ArgumentException
+                ? "The existing Jellyfin settings are incomplete or invalid. Enter the server URL and API key below."
+                : exception.Message;
+        }
+        catch { _jellyfinMessage = "The Jellyfin settings could not be imported. No legacy values were removed."; }
+        finally { await RefreshJellyfinStatusAsync(); _jellyfinBusy = false; }
+    }
+
+    private async Task SaveJellyfinConfigurationAsync()
+    {
+        if (!IsSecureAdminSession() || _jellyfinBusy) return;
+        _jellyfinBusy = true;
+        _jellyfinMessage = null;
+        try
+        {
+            var current = await JellyfinConfiguration.GetActiveAsync();
+            var baseUrl = string.IsNullOrWhiteSpace(_jellyfinBaseUrl) ? current.Configuration?.BaseUrl : _jellyfinBaseUrl;
+            var apiKey = string.IsNullOrWhiteSpace(_jellyfinApiKey) ? current.Configuration?.ApiKey : _jellyfinApiKey;
+            if (baseUrl is null || apiKey is null)
+                throw new ArgumentException("Enter both the Jellyfin server URL and API key, or import the existing settings.");
+            await JellyfinConfiguration.SaveAsync(new NuvioDownloader.Core.Jellyfin.JellyfinServerConfiguration(baseUrl, apiKey));
+            _jellyfinBaseUrl = _jellyfinApiKey = null;
+            _jellyfinMessage = "Jellyfin settings saved encrypted in SQLite. Test the connection to verify the API key.";
+        }
+        catch (ArgumentException exception) { _jellyfinMessage = exception.Message; }
+        catch (InvalidOperationException exception) { _jellyfinMessage = exception.Message; }
+        catch { _jellyfinMessage = "Jellyfin settings could not be saved. No secret values were logged."; }
+        finally { await RefreshJellyfinStatusAsync(); _jellyfinBusy = false; }
+    }
+
+    private async Task ClearJellyfinConfigurationAsync()
+    {
+        if (!IsSecureAdminSession() || _jellyfinBusy) return;
+        bool confirmed;
+        try { confirmed = await JavaScript.InvokeAsync<bool>("confirm", "Clear the Jellyfin server URL and API key from encrypted SQLite?"); }
+        catch (Microsoft.JSInterop.JSException) { _jellyfinMessage = "The confirmation dialog is unavailable. No settings were cleared."; return; }
+        if (!confirmed) return;
+        _jellyfinBusy = true;
+        try
+        {
+            await JellyfinConfiguration.ClearAsync();
+            _jellyfinMessage = "Jellyfin settings cleared from SQLite. Legacy environment values will not be re-imported automatically.";
+        }
+        catch (InvalidOperationException exception) { _jellyfinMessage = exception.Message; }
+        catch { _jellyfinMessage = "Jellyfin settings could not be cleared."; }
+        finally { await RefreshJellyfinStatusAsync(); _jellyfinBusy = false; }
+    }
+
+    private static string JellyfinErrorMessage(string reason) => reason switch
+    {
+        "api-key-rejected" or "authentication-failed" => "Jellyfin rejected the API key (HTTP 401). Check that the key is valid and belongs to this server.",
+        "access-denied" => "Jellyfin denied access (HTTP 403). Check the API key permissions and server access policy.",
+        "server-path-not-found" => "Jellyfin returned HTTP 404. Check that the configured URL points to the Jellyfin server root.",
+        "redirect-blocked" => "Jellyfin redirected the API request. Configure the final server URL directly; credentials are not forwarded across redirects.",
+        "request-rejected" => "Jellyfin rejected the API request. Check the server URL and API key permissions.",
+        "server-error" => "Jellyfin returned a server error. Check Jellyfin availability and server logs.",
+        "server-unavailable" => "The Jellyfin server could not be reached. Check network connectivity and the server URL.",
+        "request-timeout" => "Jellyfin did not respond before the request timed out.",
+        "invalid-library-response" => "Jellyfin returned an incomplete or invalid library response; the previous snapshot was retained.",
+        "configuration-unreadable" => "The encrypted configuration could not be decrypted. Check application protection-key storage and recovery.",
+        "configuration-changed" => "Jellyfin settings changed during the operation; retry with the current settings.",
+        "credential-change-pending" => "An earlier helper credential change is awaiting its exact acknowledgment. Resolve it before changing Jellyfin settings.",
+        _ => "Configure the Jellyfin server URL and API key above, then test the connection."
+    };
 
     private async Task CheckJellyfinConnectionAsync()
     {
@@ -269,7 +372,7 @@
         try
         {
             var result = await Jellyfin.TestConnectionAsync();
-            _jellyfinMessage = result.Succeeded ? "Jellyfin connection succeeded." : $"Connection unavailable ({result.SafeError}).";
+            _jellyfinMessage = result.Succeeded ? "Jellyfin connection succeeded." : JellyfinErrorMessage(result.SafeError ?? "server-unavailable");
         }
         catch { _jellyfinMessage = "Jellyfin connection check could not be completed."; }
         finally { await RefreshJellyfinStatusAsync(); _jellyfinBusy = false; }
@@ -282,7 +385,7 @@
         try
         {
             var result = await Jellyfin.SyncAsync();
-            _jellyfinMessage = result.Succeeded ? $"Jellyfin snapshot updated: {result.MovieCount} movies." : $"Sync unavailable ({result.SafeError}); previous complete snapshot was retained.";
+            _jellyfinMessage = result.Succeeded ? $"Jellyfin snapshot updated: {result.MovieCount} movies." : $"{JellyfinErrorMessage(result.SafeError ?? "server-unavailable")} The previous complete snapshot was retained.";
         }
         catch { _jellyfinMessage = "Jellyfin sync could not be completed; the previous snapshot remains available."; }
         finally { await RefreshJellyfinStatusAsync(); _jellyfinBusy = false; }
@@ -435,8 +538,6 @@
         AddChange(changes, "AIOSTREAMS_MANIFEST_URL", _aioManifestUrl);
         AddChange(changes, "AIOSTREAMS_USER_UUID", _aioUserUuid);
         AddChange(changes, "AIOSTREAMS_USER_PASSWORD", _aioUserPassword);
-        AddChange(changes, "JELLYFIN_BASE_URL", _jellyfinBaseUrl);
-        AddChange(changes, "JELLYFIN_API_KEY", _jellyfinApiKey);
 
         var clear = new List<string>();
         AddClear(clear, _clearNuvioEmail, "NUVIO_EMAIL");
@@ -445,8 +546,6 @@
         AddClear(clear, _clearAioManifestUrl, "AIOSTREAMS_MANIFEST_URL");
         AddClear(clear, _clearAioUserUuid, "AIOSTREAMS_USER_UUID");
         AddClear(clear, _clearAioUserPassword, "AIOSTREAMS_USER_PASSWORD");
-        AddClear(clear, _clearJellyfinBaseUrl, "JELLYFIN_BASE_URL");
-        AddClear(clear, _clearJellyfinApiKey, "JELLYFIN_API_KEY");
 
         if (clear.Any(changes.ContainsKey))
         {
@@ -510,6 +609,5 @@
         _jellyfinBaseUrl = _jellyfinApiKey = null;
         _clearNuvioEmail = _clearNuvioPassword = _clearNuvioApiKey = false;
         _clearAioManifestUrl = _clearAioUserUuid = _clearAioUserPassword = false;
-        _clearJellyfinBaseUrl = _clearJellyfinApiKey = false;
     }
 }

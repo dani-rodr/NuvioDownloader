@@ -3,6 +3,8 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using NuvioDownloader.Core.Jellyfin;
+using NuvioDownloader.Core.Logging;
 using NuvioDownloader.Infrastructure.Configuration;
 using NuvioDownloader.Infrastructure.Library;
 
@@ -30,7 +32,8 @@ public sealed class JellyfinLibraryClientTests
             var handler = new JellyfinHandler();
             var client = new JellyfinLibraryClient(new TestHttpClientFactory(handler), contexts,
                 Options.Create(new JellyfinOptions { BaseUrl = "http://jellyfin.local", ApiKey = "test-only", MediaRoot = Path.Combine(root, "media") }),
-                generations, TimeProvider.System);
+                new TestJellyfinConfigurationStore(new("http://jellyfin.local", "test-only"), generations.Current.JellyfinGeneration),
+                new TestEventLog(), TimeProvider.System);
 
             handler.Page = MoviePage("First snapshot");
             Assert.True((await client.SyncAsync()).Succeeded);
@@ -54,6 +57,12 @@ public sealed class JellyfinLibraryClientTests
             Assert.Equal("invalid-library-response", failure.SafeError);
             Assert.Equal("Updated snapshot", Assert.Single(await client.GetMoviesAsync()).Title);
 
+            handler.SystemInfoStatus = HttpStatusCode.Unauthorized;
+            var authFailure = await client.TestConnectionAsync();
+            Assert.False(authFailure.Succeeded);
+            Assert.Equal("api-key-rejected", authFailure.SafeError);
+            handler.SystemInfoStatus = HttpStatusCode.OK;
+
             handler.TargetedNotificationStatus = HttpStatusCode.NotFound;
             await client.NotifyMovieCreatedAsync(Path.Combine(root, "media", "movie.mkv"));
             await client.NotifyMovieCreatedAsync(Path.Combine(root, "media", "movie2.mkv"));
@@ -67,6 +76,25 @@ public sealed class JellyfinLibraryClientTests
         }
     }
 
+    private sealed class TestJellyfinConfigurationStore(JellyfinServerConfiguration? configuration, string generation) : IJellyfinConfigurationStore
+    {
+        public Task<JellyfinConfigurationSnapshot> GetActiveAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new JellyfinConfigurationSnapshot(configuration, generation, true, false));
+        public Task<JellyfinConfigurationStatus> GetStatusAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new JellyfinConfigurationStatus(configuration is not null, true, false, true, false));
+        public Task SaveAsync(JellyfinServerConfiguration value, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ImportLegacyAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ClearAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    private sealed class TestEventLog : IApplicationEventLog
+    {
+        public Task WriteAsync(string severity, string code, string message, string? contentId = null, string? movieTitle = null,
+            string? correlationId = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<IReadOnlyList<NuvioDownloader.Core.Logging.ApplicationEvent>> ReadRecentAsync(int count = 200,
+            CancellationToken cancellationToken = default) => Task.FromResult<IReadOnlyList<NuvioDownloader.Core.Logging.ApplicationEvent>>([]);
+    }
+
     private static string MoviePage(string title) => $$"""
         {"Items":[{"Id":"41f7a69d-8ac3-4f3d-85f8-85082dc00a01","Name":"{{title}}","LocationType":"FileSystem","IsVirtualItem":false,"ProviderIds":{"Imdb":"tt1234567"},"ProductionYear":2020,"DateCreated":"2026-11-15T12:00:00Z","Path":"/media/movies/movie.mkv"}],"TotalRecordCount":1}
         """;
@@ -75,6 +103,7 @@ public sealed class JellyfinLibraryClientTests
     {
         public string Page { get; set; } = MoviePage("initial");
         public HttpStatusCode TargetedNotificationStatus { get; set; } = HttpStatusCode.OK;
+        public HttpStatusCode SystemInfoStatus { get; set; } = HttpStatusCode.OK;
         public int TargetedNotificationCount { get; private set; }
         public int FullScanCount { get; private set; }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -83,7 +112,8 @@ public sealed class JellyfinLibraryClientTests
             if (path == "/Library/Media/Updated") TargetedNotificationCount++;
             if (path == "/Library/Refresh") FullScanCount++;
             var body = path == "/System/Info" || path == "/Library/Media/Updated" || path == "/Library/Refresh" ? "{}" : Page;
-            var status = path == "/Library/Media/Updated" ? TargetedNotificationStatus : HttpStatusCode.OK;
+            var status = path == "/Library/Media/Updated" ? TargetedNotificationStatus
+                : path == "/System/Info" ? SystemInfoStatus : HttpStatusCode.OK;
             return Task.FromResult(new HttpResponseMessage(status)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json")

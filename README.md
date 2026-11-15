@@ -9,7 +9,7 @@ Nuvio remains the preferred library/client. Library refresh is detection-only: i
 - .NET 11 SDK for local development, or Docker for container use
 - Docker Compose for local/container workflows
 - `ffprobe` for local runs (the application image includes it)
-- Nuvio and AIOStreams credentials in a private local `.env`; optional Jellyfin URL/key can be configured in Settings or locally; see [Configuration](#configuration)
+- Nuvio and AIOStreams credentials in a private local `.env`; Jellyfin credentials are managed separately in Settings and encrypted in SQLite; see [Configuration](#configuration)
 - A non-default `ADMIN_USERNAME` and `ADMIN_PASSWORD`; there are no default admin credentials
 
 ## Quick start: local development
@@ -49,14 +49,14 @@ Set `LOCAL_UID` and `LOCAL_GID` in `.env` to `id -u` and `id -g` if your local a
 
 - **Nuvio:** account credentials, API client key, optional profile ID, API base URL, library-check interval, and opaque profile-generation label.
 - **AIOStreams:** manifest URL, configuration UUID/password, and opaque source-generation label.
-- **Jellyfin (optional):** server root URL, API key, Jellyfin-visible movie path, and opaque cache-generation label. The Jellyfin-visible path must map to the same host media directory as `MEDIA_ROOT`; the default production mapping is `/app/data/media/movies` in this app and `/media/movies` in Jellyfin. Syncs are cached and periodic/manual; connection checks and sync controls are on Settings. Saved movies with unavailable sources are rechecked with persisted capped backoff and bounded concurrency; finding a source never queues a download. The Movies storage projection includes only selected eligible movies when a selection is active. Jellyfin-local availability never authorizes app-managed deletion.
+- **Jellyfin (optional):** server root URL and API key are stored encrypted in SQLite through ASP.NET Data Protection. Settings offers an explicit one-time import from legacy `JELLYFIN_BASE_URL` / `JELLYFIN_API_KEY` environment settings; import leaves `.env` unchanged. Saving or clearing Jellyfin settings permanently marks the import complete, so legacy values cannot reappear. Back up `APP_STATE_DIR/keys` separately from SQLite: without the matching Data Protection key ring, encrypted settings cannot be recovered. Keep that directory restricted to the app UID and include it in a protected backup/recovery plan. Other integrations are not migrated by this feature. Jellyfin-visible movie path and cache-generation label remain deployment settings; the visible path must map to the same host media directory as `MEDIA_ROOT`. Syncs are cached and periodic/manual; connection checks and sync controls are on Settings. Jellyfin-local availability never authorizes app-managed deletion.
 - **Administrator:** `ADMIN_USERNAME` and `ADMIN_PASSWORD`, configured locally only.
 - **Storage:** `MEDIA_ROOT`, `DOWNLOAD_STAGING_ROOT`, `APP_STATE_DIR`, free-space reserve, maximum download size, and `FFPROBE_PATH`.
 - **Deployment:** local Compose UID/GID and port; LXC image tag, media identity, bind address/port, and exact trusted proxy IPs.
 
-Treat addon URLs as secrets because they may embed private configuration tokens. Do not put credentials in source, command-line arguments, or diagnostic output. If Nuvio/AIOStreams/Jellyfin configuration is changed outside the Settings helper, also change its corresponding nonsecret generation label (`NUVIO_LIBRARY_PROFILE_GENERATION`, `AIOSTREAMS_SOURCE_GENERATION`, or `JELLYFIN_LIBRARY_GENERATION`) so old-account cache data cannot be reused. The labels are not secrets or cache keys.
+Treat addon URLs as secrets because they may embed private configuration tokens. Do not put credentials in source, command-line arguments, or diagnostic output. If Nuvio/AIOStreams configuration is changed outside the Settings helper, also change its corresponding nonsecret generation label (`NUVIO_LIBRARY_PROFILE_GENERATION` or `AIOSTREAMS_SOURCE_GENERATION`) so old-account cache data cannot be reused. Jellyfin server credentials are managed from Settings; its visible-path and cache-generation labels remain deployment configuration. The labels are not secrets or cache keys.
 
-The supported integration credential editor covers Nuvio, AIOStreams, and optional Jellyfin settings. Existing unrelated `.env` entries are left untouched but are not read or exposed by the application.
+The restricted integration credential editor covers Nuvio and AIOStreams. Jellyfin has its own Settings workflow backed by encrypted SQLite. Existing unrelated `.env` entries are left untouched and are not read or exposed by the application; the explicit Jellyfin legacy import is the sole exception and reads only the two named Jellyfin values server-side.
 
 ## Architecture
 
@@ -71,7 +71,7 @@ tests/
   NuvioDownloader.Tests/
 ```
 
-The Web App uses Blazor Interactive Server rendering, Razor Pages for login/logout, and feature-specific ASP.NET Core MVC controllers for its JSON API. All presentation timestamps are converted in the browser using its local timezone, with `Asia/Manila` as the fallback; stored values remain offset-aware and date-only display does not shift dates. `nuvio.db` in `APP_STATE_DIR` is the authority for complete movie snapshots, nonsecret estimates/settings, managed-file records, requested-download recovery, bounded events, and opaque cache generations/fences. Legacy JSON files are validated one-time import sources, not ongoing stores. Credentials, stream candidates/URLs, headers, and raw API responses are not persisted in SQLite. The existing database schema is retained; the removed Changes UI no longer writes membership history.
+The Web App uses Blazor Interactive Server rendering, Razor Pages for login/logout, and feature-specific ASP.NET Core MVC controllers for its JSON API. All presentation timestamps are converted in the browser using its local timezone, with `Asia/Manila` as the fallback; stored values remain offset-aware and date-only display does not shift dates. `nuvio.db` in `APP_STATE_DIR` is the authority for complete movie snapshots, nonsecret estimates/settings, managed-file records, requested-download recovery, bounded events, and opaque cache generations/fences. The Jellyfin URL and API key are the sole secret-configuration exception: they are encrypted with ASP.NET Data Protection before storage. Protection keys are held outside SQLite under `APP_STATE_DIR/keys` and require a separately protected backup. Legacy JSON files are validated one-time import sources, not ongoing stores. Credentials for other integrations, stream candidates/URLs, headers, and raw API responses are not persisted in SQLite. The removed Changes UI no longer writes membership history.
 
 The app authenticates every application page and interactive operation with the configured Administrator role; only minimal static assets, generic health checks, and login are anonymous. Login and credential submission require verified HTTPS. Behind a TLS proxy, forwarded headers are trusted only from exact `TRUSTED_PROXY_IPS` values and one hop; never trust the whole LAN. Cloudflare Access is optional defense in depth, not a substitute for app authentication.
 
@@ -87,11 +87,11 @@ The controller-based API exposes these route groups:
 | Movies | `GET /movies`, `GET /movies/{contentId}`, `GET /movies/{contentId}/source-estimate`, `POST /movies/{contentId}/source-checks`, `POST /movies/{contentId}/downloads`, `POST /movies/{contentId}/download-cancellation`, `DELETE /movies/{contentId}/managed-file`, `POST /movie-batches` (`download`, `check-sources`, or `delete-managed`) |
 | Library | `GET /library/status`, `POST /library/checks` |
 | Jobs | `GET /downloads` |
-| Settings | `GET /settings`, `PUT /settings/library`, `PUT /settings/updates`, `PUT /settings/integrations`; Jellyfin status/check/sync at `/api/v1/jellyfin/*` |
+| Settings | `GET /settings`, `PUT /settings/library`, `PUT /settings/updates`, `PUT /settings/integrations`; Jellyfin status/configuration/check/sync at `/api/v1/jellyfin/*` |
 | Updates | `GET /updates/status`, `POST /updates/checks`, `POST /updates/applications`, `POST /updates/apply-now` |
 | Logs | `GET /logs` with bounded limit and severity/code/content-ID filters; `afterId` supports incremental reads |
 
-Integration-setting reads reveal only whether Nuvio/AIOStreams/Jellyfin values are configured. Credential submissions are write-only and retain the restricted helper path; administrator credentials, environment dumps, stream URLs, headers, candidate objects, and managed-file absolute paths are never returned. Movie batches are capped at 50 IDs and report per-item outcomes. Updates remain digest-pinned and are applied only by the separate privileged updater. The API intentionally does not expose Docker, shell, filesystem, or raw infrastructure-log access. It does not offer OpenAPI/Swagger or general-purpose operation history.
+Integration-setting reads reveal only safe configuration status. Nuvio/AIOStreams credential submissions are write-only and retain the restricted helper path; Jellyfin uses dedicated write-only encrypted-configuration endpoints. Administrator credentials, secret values, environment dumps, stream URLs, headers, candidate objects, and managed-file absolute paths are never returned. Movie batches are capped at 50 IDs and report per-item outcomes. Updates remain digest-pinned and are applied only by the separate privileged updater. The API intentionally does not expose Docker, shell, filesystem, or raw infrastructure-log access. It does not offer OpenAPI/Swagger or general-purpose operation history.
 
 ## Current behavior and safety
 

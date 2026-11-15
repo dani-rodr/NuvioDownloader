@@ -19,8 +19,7 @@ internal static class CredentialRequestReader
     private static readonly HashSet<string> AllowedKeys = new(StringComparer.Ordinal)
     {
         "NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY",
-        "AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD",
-        "JELLYFIN_BASE_URL", "JELLYFIN_API_KEY"
+        "AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD"
     };
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -95,8 +94,6 @@ internal static class CredentialRequestReader
                 throw new JsonException();
             if (key == "AIOSTREAMS_MANIFEST_URL" && !ValidHttpsUrl(value))
                 throw new JsonException();
-            if (key == "JELLYFIN_BASE_URL" && !ValidJellyfinUrl(value))
-                throw new JsonException();
         }
     }
 
@@ -109,14 +106,6 @@ internal static class CredentialRequestReader
         && string.IsNullOrEmpty(uri.UserInfo)
         && string.IsNullOrEmpty(uri.Fragment);
 
-    private static bool ValidJellyfinUrl(string value) =>
-        Uri.TryCreate(value, UriKind.Absolute, out var uri)
-        && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
-        && !string.IsNullOrEmpty(uri.Host)
-        && string.IsNullOrEmpty(uri.UserInfo)
-        && string.IsNullOrEmpty(uri.Query)
-        && string.IsNullOrEmpty(uri.Fragment)
-        && uri.AbsolutePath == "/";
 
     private static void DeleteConsumed(string path)
     {

@@ -6,16 +6,43 @@ using NuvioDownloader.Infrastructure.Configuration;
 namespace NuvioDownloader.Web.Api;
 
 [ApiController, Authorize(Roles = "Administrator"), Route("api/v1/jellyfin")]
-public sealed class JellyfinController(IJellyfinLibrary jellyfin, IConfiguration configuration) : ControllerBase
+public sealed class JellyfinController(IJellyfinLibrary jellyfin, IJellyfinConfigurationStore configurationStore) : ControllerBase
 {
     [HttpGet("status")]
     public async Task<IActionResult> Status(CancellationToken ct)
     {
         var status = await jellyfin.GetStatusAsync(ct);
+        var config = await configurationStore.GetStatusAsync(ct);
         return Ok(new { status.Configured, status.HasSnapshot, status.IsStale, status.LastSucceededAt,
-            status.LastAttemptAt, status.SafeError, status.MovieCount,
-            serverConfigured = !string.IsNullOrWhiteSpace(configuration["JELLYFIN_BASE_URL"]),
-            apiKeyConfigured = !string.IsNullOrWhiteSpace(configuration["JELLYFIN_API_KEY"]) });
+            status.LastAttemptAt, status.SafeError, status.MovieCount, configuration = config });
+    }
+
+    [HttpPut("configuration")]
+    public async Task<IActionResult> SaveConfiguration([FromBody] JellyfinConfigurationInput input, CancellationToken ct)
+    {
+        if (input is null || input.BaseUrl is null || input.ApiKey is null)
+            return BadRequest(new { error = "configuration-invalid" });
+        try { await configurationStore.SaveAsync(new JellyfinServerConfiguration(input.BaseUrl, input.ApiKey), ct); }
+        catch (ArgumentException) { return BadRequest(new { error = "configuration-invalid" }); }
+        catch (InvalidOperationException) { return Conflict(new { error = "configuration-change-pending" }); }
+        return Ok(new { status = "Saved", configured = true });
+    }
+
+    [HttpPost("configuration/import-legacy")]
+    public async Task<IActionResult> ImportLegacy(CancellationToken ct)
+    {
+        try { await configurationStore.ImportLegacyAsync(ct); }
+        catch (ArgumentException) { return BadRequest(new { error = "legacy-configuration-invalid" }); }
+        catch (InvalidOperationException) { return Conflict(new { error = "legacy-import-unavailable" }); }
+        return Ok(new { status = "Imported" });
+    }
+
+    [HttpDelete("configuration")]
+    public async Task<IActionResult> ClearConfiguration(CancellationToken ct)
+    {
+        try { await configurationStore.ClearAsync(ct); }
+        catch (InvalidOperationException) { return Conflict(new { error = "configuration-change-pending" }); }
+        return Ok(new { status = "Cleared", configured = false });
     }
 
     [HttpPost("connection-checks")]
@@ -33,3 +60,5 @@ public sealed class JellyfinController(IJellyfinLibrary jellyfin, IConfiguration
             : StatusCode(result.SafeError == "not-configured" ? 409 : 503, new { status = "Unavailable", reason = result.SafeError });
     }
 }
+
+public sealed record JellyfinConfigurationInput(string BaseUrl, string ApiKey);
