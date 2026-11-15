@@ -269,14 +269,22 @@ public sealed class JellyfinLibraryClient(
                 resolvedContentId = resolvedContentId is { Length: > 2 and <= 32 } && resolvedContentId.StartsWith("tt", StringComparison.OrdinalIgnoreCase)
                     && resolvedContentId[2..].All(char.IsAsciiDigit) ? resolvedContentId : "jellyfin:" + itemId.ToLowerInvariant();
                 if (!resolvedContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)) return new(false, false, "target-changed");
-                var rootPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Options.JellyfinMediaRoot));
-                var fullPath = Path.GetFullPath(path);
-                var relative = Path.GetRelativePath(rootPath, fullPath);
+                var jellyfinRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Options.JellyfinMediaRoot));
+                var jellyfinPath = Path.GetFullPath(path);
+                var relative = Path.GetRelativePath(jellyfinRoot, jellyfinPath);
                 if (relative is "." or ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-                    || Path.IsPathRooted(relative) || !File.Exists(fullPath) || IsVideoPath(fullPath) is false || HasReparsePoint(rootPath, relative))
+                    || Path.IsPathRooted(relative) || !IsVideoPath(jellyfinPath))
                     return new(false, false, "target-unsafe");
-                var movieFolder = Path.GetDirectoryName(fullPath);
-                if (movieFolder is null || Path.GetFullPath(movieFolder).Equals(rootPath, StringComparison.Ordinal))
+                // Jellyfin and Downloader can mount the same host media directory at different container paths.
+                // Validate the server path against its configured root, then check the corresponding app-visible path.
+                var mediaRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Options.MediaRoot));
+                var mediaPath = Path.GetFullPath(Path.Combine(mediaRoot, relative));
+                var mappedRelative = Path.GetRelativePath(mediaRoot, mediaPath);
+                if (mappedRelative is "." or ".." || mappedRelative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                    || Path.IsPathRooted(mappedRelative) || !File.Exists(mediaPath) || HasReparsePoint(mediaRoot, mappedRelative))
+                    return new(false, false, "target-unsafe");
+                var movieFolder = Path.GetDirectoryName(mediaPath);
+                if (movieFolder is null || Path.GetFullPath(movieFolder).Equals(mediaRoot, StringComparison.Ordinal))
                     return new(false, false, "target-unsafe");
             }
 

@@ -13,6 +13,21 @@ namespace NuvioDownloader.Tests;
 public sealed class SqliteLibrarySnapshotStoreTests
 {
     [Fact]
+    public async Task RunCheckAsync_PreservesNuvioMetahubPosterUrlsButRejectsUntrustedHosts()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var metahub = Movie("tt-poster", "Metahub", "https://images.metahub.space/poster/small/tt1234567/img");
+        var untrusted = Movie("tt-untrusted", "Untrusted", "https://evil.example/poster/small/tt1234567/img");
+        var store = database.CreateStore(new FakeNuvio(Movies(metahub, untrusted)));
+
+        await store.RunCheckAsync("startup");
+
+        var movies = await store.GetSnapshotAsync();
+        Assert.Equal(metahub.PosterUrl, Assert.Single(movies.Movies, movie => movie.ContentId == metahub.ContentId).PosterUrl);
+        Assert.Null(Assert.Single(movies.Movies, movie => movie.ContentId == untrusted.ContentId).PosterUrl);
+    }
+
+    [Fact]
     public async Task RunCheckAsync_UsesBaselineAndAtomicallyAppliesMembership()
     {
         await using var database = await TestDatabase.CreateAsync();
@@ -347,8 +362,8 @@ public sealed class SqliteLibrarySnapshotStoreTests
         }
     }
 
-    private static SavedMovie Movie(string contentId, string title) =>
-        new(contentId, contentId, title, "2026", DateTimeOffset.UtcNow, null, null);
+    private static SavedMovie Movie(string contentId, string title, string? posterUrl = null) =>
+        new(contentId, contentId, title, "2026", DateTimeOffset.UtcNow, posterUrl, null);
 
     private static IReadOnlyList<SavedMovie> Movies(params SavedMovie[] movies) => movies;
 

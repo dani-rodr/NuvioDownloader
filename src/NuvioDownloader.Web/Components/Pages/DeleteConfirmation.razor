@@ -32,6 +32,10 @@
             {
                 <p class="muted">Only this app-managed file record will be affected. The saved movie in Nuvio will not be removed.</p>
             }
+            @if (!string.IsNullOrWhiteSpace(SingleError))
+            {
+                <div class="alert alert-danger mt-3 mb-0" role="alert">@SingleError</div>
+            }
             <div class="confirm-actions">
                 <button class="btn btn-outline-secondary" @onclick="OnCancel" disabled="@Busy">Cancel</button>
                 <button class="btn btn-outline-danger" @onclick="OnConfirmSingle" disabled="@Busy">@(Busy ? "Working…" : "Confirm delete")</button>
@@ -45,6 +49,7 @@
     [Parameter] public NuvioDownloader.Application.Movies.MovieLibraryItem? SingleMovie { get; set; }
     [Parameter] public bool Busy { get; set; }
     [Parameter] public bool JellyfinOnly { get; set; }
+    [Parameter] public string? SingleError { get; set; }
     [Parameter, EditorRequired] public EventCallback OnCancel { get; set; }
     [Parameter, EditorRequired] public EventCallback OnConfirmBulk { get; set; }
     [Parameter, EditorRequired] public EventCallback OnConfirmSingle { get; set; }

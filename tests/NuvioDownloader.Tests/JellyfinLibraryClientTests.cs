@@ -174,6 +174,47 @@ public sealed class JellyfinLibraryClientTests
     }
 
     [Fact]
+    public async Task DeleteMovieAsync_MapsJellyfinPathToDownloaderMediaMount()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "nuvio-jellyfin-mount-map-test-" + Guid.NewGuid().ToString("N"));
+        var mediaRoot = Path.Combine(root, "downloader-media");
+        var jellyfinRoot = Path.Combine(root, "jellyfin-media");
+        var appMovieFolder = Path.Combine(mediaRoot, "Movie");
+        Directory.CreateDirectory(appMovieFolder);
+        var appMoviePath = Path.Combine(appMovieFolder, "movie.mkv");
+        await File.WriteAllBytesAsync(appMoviePath, [1, 2, 3]);
+        var jellyfinMoviePath = Path.Combine(jellyfinRoot, "Movie", "movie.mkv");
+        try
+        {
+            var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {
+                DataSource = Path.Combine(root, "nuvio.db"), Pooling = false
+            }.ToString();
+            var dbOptions = new DbContextOptionsBuilder<LibraryDbContext>().UseSqlite(connectionString).Options;
+            var generations = new CacheGenerationStore(root, "profile", "sources");
+            var contexts = new ContextFactory(dbOptions, generations);
+            await new LibraryDatabaseInitializer(contexts, Options.Create(new LibraryCheckOptions()),
+                NullLogger<LibraryDatabaseInitializer>.Instance).StartAsync(CancellationToken.None);
+            var handler = new JellyfinHandler { Page = MoviePage("Mount mapped movie", jellyfinMoviePath), DetailsPath = jellyfinMoviePath };
+            var client = new JellyfinLibraryClient(new TestHttpClientFactory(handler), contexts,
+                Options.Create(new JellyfinOptions { BaseUrl = "http://jellyfin.local", ApiKey = "test-only", MediaRoot = mediaRoot, JellyfinMediaRoot = jellyfinRoot }),
+                new TestJellyfinConfigurationStore(new("http://jellyfin.local", "test-only"), generations.Current.JellyfinGeneration),
+                new TestEventLog(), TimeProvider.System, new MaintenanceGate(), new TestManagedStorage());
+
+            Assert.True((await client.SyncAsync()).Succeeded);
+            var result = await client.DeleteMovieAsync("tt1234567", "41f7a69d-8ac3-4f3d-85f8-85082dc00a01");
+            Assert.True(result.Succeeded);
+            Assert.Equal(1, handler.DeleteCount);
+            Assert.True(File.Exists(appMoviePath)); // The application validates but never unlinks Jellyfin-managed files itself.
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task DeleteMovieAsync_DoesNotRetryWhenDeleteOutcomeCannotBeReconciled()
     {
         var root = Path.Combine(Path.GetTempPath(), "nuvio-jellyfin-unknown-delete-test-" + Guid.NewGuid().ToString("N"));

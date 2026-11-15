@@ -293,15 +293,30 @@ public sealed class SqliteLibrarySnapshotStore(
     private static string? LimitNullable(string? value, int maximum) =>
         value is null || value.Length <= maximum ? value : value[..maximum];
 
-    private static string? SafePoster(string? value) =>
-        value is { Length: <= 4096 }
-        && Uri.TryCreate(value, UriKind.Absolute, out var uri)
-        && uri.Scheme == Uri.UriSchemeHttps
-        && uri.Host.Equals("image.tmdb.org", StringComparison.OrdinalIgnoreCase)
-        && uri.AbsolutePath.StartsWith("/t/p/", StringComparison.Ordinal)
-        && string.IsNullOrEmpty(uri.UserInfo)
-        && string.IsNullOrEmpty(uri.Query)
-        && string.IsNullOrEmpty(uri.Fragment)
-            ? Limit(value, 4096)
-            : null;
+    private static string? SafePoster(string? value)
+    {
+        if (value is not { Length: <= 4096 }
+            || !Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttps
+            || !uri.IsDefaultPort
+            || !string.IsNullOrEmpty(uri.UserInfo)
+            || !string.IsNullOrEmpty(uri.Query)
+            || !string.IsNullOrEmpty(uri.Fragment)) return null;
+
+        if (uri.Host.Equals("image.tmdb.org", StringComparison.OrdinalIgnoreCase)
+            && uri.AbsolutePath.StartsWith("/t/p/", StringComparison.Ordinal)) return Limit(value, 4096);
+
+        // Nuvio Watch Progress uses Metahub's IMDb poster endpoint for some saved movies.
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return uri.Host.Equals("images.metahub.space", StringComparison.OrdinalIgnoreCase)
+            && segments.Length == 4
+            && segments[0].Equals("poster", StringComparison.Ordinal)
+            && segments[1].Equals("small", StringComparison.Ordinal)
+            && segments[2].Length > 2
+            && segments[2].StartsWith("tt", StringComparison.OrdinalIgnoreCase)
+            && segments[2][2..].All(char.IsAsciiDigit)
+            && segments[3].Equals("img", StringComparison.Ordinal)
+                ? Limit(value, 4096)
+                : null;
+    }
 }
