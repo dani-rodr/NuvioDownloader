@@ -243,6 +243,7 @@ public sealed class JellyfinLibraryClient(
                     movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)
                     && movie.JellyfinItemId.Equals(itemId, StringComparison.OrdinalIgnoreCase)))
                 return new(true, true, null);
+            return new(false, true, "delete-not-confirmed");
         }
         var cached = await GetMoviesAsync(cancellationToken);
         if (!cached.Any(movie => movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)
@@ -252,16 +253,15 @@ public sealed class JellyfinLibraryClient(
         try
         {
             using (var details = await SendAsync(configuration.Configuration, HttpMethod.Get,
-                $"/Items/{Uri.EscapeDataString(itemId)}?Fields=Path,LocationType,MediaType,IsVirtualItem,ProviderIds", null, cancellationToken, readBody: true))
+                $"/Items/{Uri.EscapeDataString(itemId)}?Fields=LocationType,IsVirtualItem,ProviderIds", null, cancellationToken, readBody: true))
             {
                 using var document = JsonDocument.Parse(await ReadBoundedBodyAsync(details.Content, cancellationToken));
                 var root = document.RootElement;
                 if (!TryString(root, "Id", out var resolvedId) || !resolvedId.Equals(itemId, StringComparison.OrdinalIgnoreCase)
                     || !TryString(root, "Type", out var type) || !type.Equals("Movie", StringComparison.OrdinalIgnoreCase)
                     || !TryString(root, "LocationType", out var location) || !location.Equals("FileSystem", StringComparison.OrdinalIgnoreCase)
-                    || !TryString(root, "Path", out var path)
                     || root.TryGetProperty("IsVirtualItem", out var virtualItem) && virtualItem.ValueKind == JsonValueKind.True)
-                    return new(false, false, "target-unsafe");
+                    return new(false, false, "target-not-supported");
                 var resolvedContentId = root.TryGetProperty("ProviderIds", out var providerIds)
                     && providerIds.ValueKind == JsonValueKind.Object
                     && providerIds.TryGetProperty("Imdb", out var imdb) && imdb.ValueKind == JsonValueKind.String
@@ -269,23 +269,6 @@ public sealed class JellyfinLibraryClient(
                 resolvedContentId = resolvedContentId is { Length: > 2 and <= 32 } && resolvedContentId.StartsWith("tt", StringComparison.OrdinalIgnoreCase)
                     && resolvedContentId[2..].All(char.IsAsciiDigit) ? resolvedContentId : "jellyfin:" + itemId.ToLowerInvariant();
                 if (!resolvedContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)) return new(false, false, "target-changed");
-                var jellyfinRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Options.JellyfinMediaRoot));
-                var jellyfinPath = Path.GetFullPath(path);
-                var relative = Path.GetRelativePath(jellyfinRoot, jellyfinPath);
-                if (relative is "." or ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-                    || Path.IsPathRooted(relative) || !IsVideoPath(jellyfinPath))
-                    return new(false, false, "target-unsafe");
-                // Jellyfin and Downloader can mount the same host media directory at different container paths.
-                // Validate the server path against its configured root, then check the corresponding app-visible path.
-                var mediaRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Options.MediaRoot));
-                var mediaPath = Path.GetFullPath(Path.Combine(mediaRoot, relative));
-                var mappedRelative = Path.GetRelativePath(mediaRoot, mediaPath);
-                if (mappedRelative is "." or ".." || mappedRelative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-                    || Path.IsPathRooted(mappedRelative) || !File.Exists(mediaPath) || HasReparsePoint(mediaRoot, mappedRelative))
-                    return new(false, false, "target-unsafe");
-                var movieFolder = Path.GetDirectoryName(mediaPath);
-                if (movieFolder is null || Path.GetFullPath(movieFolder).Equals(mediaRoot, StringComparison.Ordinal))
-                    return new(false, false, "target-unsafe");
             }
 
             var current = await configurationStore.GetActiveAsync(cancellationToken);
@@ -299,49 +282,37 @@ public sealed class JellyfinLibraryClient(
         }
         catch (HttpRequestException exception)
         {
-            if (deleteAttempted)
+            if (!deleteAttempted)
             {
-                var sync = await SyncAsync(cancellationToken);
-                if (sync.Succeeded && !(await GetMoviesAsync(cancellationToken)).Any(movie =>
-                        movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)
-                        && movie.JellyfinItemId.Equals(itemId, StringComparison.OrdinalIgnoreCase)))
-                    return new(true, true, null);
-                if (!sync.Succeeded)
-                {
-                    _uncertainDeletes.TryAdd(deletionKey, 0);
-                    return new(false, false, "delete-outcome-unknown");
-                }
-                return new(false, true, "delete-not-confirmed");
+                return new(false, false, exception.StatusCode == HttpStatusCode.NotFound
+                    ? "target-changed" : SafeErrorFor(exception.StatusCode));
             }
-            return new(false, false, SafeErrorFor(exception.StatusCode));
+            if (exception.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.BadRequest)
+                return new(false, false, SafeErrorFor(exception.StatusCode));
+
+            var sync = await SyncAsync(cancellationToken);
+            if (sync.Succeeded && !(await GetMoviesAsync(cancellationToken)).Any(movie =>
+                    movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)
+                    && movie.JellyfinItemId.Equals(itemId, StringComparison.OrdinalIgnoreCase)))
+                return new(true, true, null);
+            _uncertainDeletes.TryAdd(deletionKey, 0);
+            return new(false, false, "delete-outcome-unknown");
+        }
+        catch (OperationCanceledException) when (deleteAttempted)
+        {
+            _uncertainDeletes.TryAdd(deletionKey, 0);
+            return new(false, false, "delete-outcome-unknown");
         }
         catch (IOException)
         {
-            return new(false, false, "target-unsafe");
+            if (!deleteAttempted) return new(false, false, "invalid-library-response");
+            _uncertainDeletes.TryAdd(deletionKey, 0);
+            return new(false, false, "delete-outcome-unknown");
         }
         catch (JsonException)
         {
-            return new(false, false, "target-unsafe");
+            return new(false, false, "invalid-library-response");
         }
-    }
-
-    private static bool IsVideoPath(string path) => Path.GetExtension(path).ToLowerInvariant() is ".mkv" or ".mp4" or ".m4v" or ".avi" or ".mov" or ".wmv" or ".webm" or ".ts" or ".m2ts";
-
-    private static bool HasReparsePoint(string root, string relative)
-    {
-        var current = root;
-        try
-        {
-            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
-            foreach (var segment in relative.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-            {
-                current = Path.Combine(current, segment);
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return true;
-            }
-            return false;
-        }
-        catch (IOException) { return true; }
-        catch (UnauthorizedAccessException) { return true; }
     }
 
     public async Task<JellyfinImageResult?> GetPrimaryImageAsync(string itemId, CancellationToken cancellationToken = default)

@@ -94,7 +94,7 @@ public sealed class JellyfinLibraryClientTests
     }
 
     [Fact]
-    public async Task DeleteMovieAsync_RejectsItemOutsideConfiguredMovieRootBeforeSendingDelete()
+    public async Task DeleteMovieAsync_DoesNotInterpretJellyfinFilesystemPaths()
     {
         var root = Path.Combine(Path.GetTempPath(), "nuvio-jellyfin-delete-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -117,9 +117,8 @@ public sealed class JellyfinLibraryClientTests
 
             Assert.True((await client.SyncAsync()).Succeeded);
             var result = await client.DeleteMovieAsync("tt1234567", "41f7a69d-8ac3-4f3d-85f8-85082dc00a01");
-            Assert.False(result.Succeeded);
-            Assert.Equal("target-unsafe", result.SafeError);
-            Assert.Equal(0, handler.DeleteCount);
+            Assert.True(result.Succeeded);
+            Assert.Equal(1, handler.DeleteCount);
         }
         finally
         {
@@ -174,7 +173,7 @@ public sealed class JellyfinLibraryClientTests
     }
 
     [Fact]
-    public async Task DeleteMovieAsync_MapsJellyfinPathToDownloaderMediaMount()
+    public async Task DeleteMovieAsync_DoesNotRequireDownloaderMountMapping()
     {
         var root = Path.Combine(Path.GetTempPath(), "nuvio-jellyfin-mount-map-test-" + Guid.NewGuid().ToString("N"));
         var mediaRoot = Path.Combine(root, "downloader-media");
