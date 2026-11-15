@@ -12,4 +12,7 @@ public static class BulkMovieEligibility
 
     public static bool CanDelete(bool hasManagedFile, DownloadStatus? status) =>
         hasManagedFile && !IsActive(status);
+
+    public static bool CanShowNotDownloaded(bool isSaved, bool alreadyLocal, DownloadStatus? status) =>
+        isSaved && !alreadyLocal && !IsActive(status);
 }

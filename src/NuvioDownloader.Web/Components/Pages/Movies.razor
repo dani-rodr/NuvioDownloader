@@ -402,9 +402,8 @@
             return visible;
         }
     }
-    private bool IsNotDownloadedEligible(MovieLibraryItem item) => item.IsSaved
-        && item.IsLocalAvailabilityKnown && !item.IsDownloaded
-        && !IsQueueStatus(JobFor(item.Movie.ContentId)?.Status);
+    private bool IsNotDownloadedEligible(MovieLibraryItem item) =>
+        BulkMovieEligibility.CanShowNotDownloaded(item.IsSaved, item.IsDownloaded, JobFor(item.Movie.ContentId)?.Status);
     private bool AllVisibleSelected => VisibleMovies.Count > 0 && VisibleMovies.All(item => _selectedIds.Contains(item.Movie.ContentId));
     private bool SomeVisibleSelected => VisibleMovies.Any(item => _selectedIds.Contains(item.Movie.ContentId)) && !AllVisibleSelected;
     private StorageProjection Projection => _storage is null

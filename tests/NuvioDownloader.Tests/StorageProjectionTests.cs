@@ -28,6 +28,17 @@ public sealed class StorageProjectionTests
         Assert.False(BulkMovieEligibility.CanDelete(hasManagedFile: true, DownloadStatus.Downloading));
     }
 
+    [Theory]
+    [InlineData(true, false, null, true)]
+    [InlineData(true, false, DownloadStatus.Failed, true)]
+    [InlineData(true, false, DownloadStatus.Queued, false)]
+    [InlineData(true, false, DownloadStatus.Downloading, false)]
+    [InlineData(true, true, null, false)]
+    [InlineData(false, false, null, false)]
+    public void NotDownloadedFilter_IncludesSavedMoviesWithoutLocalRecordsAndExcludesPresentOrActive(
+        bool isSaved, bool alreadyLocal, DownloadStatus? status, bool expected) =>
+        Assert.Equal(expected, BulkMovieEligibility.CanShowNotDownloaded(isSaved, alreadyLocal, status));
+
     [Fact]
     public void Calculate_PrioritizesActiveDownloadsThenFitsNewestMoviesAndSkipsOversizedMovies()
     {
