@@ -116,6 +116,7 @@ public sealed class JellyfinLibraryClientTests
 
             var client = CreateClient();
             Assert.True((await client.SyncAsync()).Succeeded);
+            Assert.Single(await client.GetMoviesAsync());
             await client.MarkLocallyDeletedAsync("41f7a69d-8ac3-4f3d-85f8-85082dc00a01");
             Assert.True(Assert.Single(await CreateClient().GetMoviesAsync()).IsLocallyDeleted);
 
