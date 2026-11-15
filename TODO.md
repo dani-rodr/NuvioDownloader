@@ -39,6 +39,7 @@
 - [x] Move the default library page to `/movies`, retain `/` as a redirect, and add bounded log polling plus a scrollable log view.
 - [ ] Review API contract coverage for grouped actions, complete log paging/live-tail behavior, and authenticated OpenAPI documentation before expanding public use.
 - [x] Add scheduled/manual image update checks, configurable frequency, idle-only application, and digest-pinned rollback in the LXC helper.
+- [x] Use a recurring calendar trigger for the LXC updater timer so helper status remains fresh across timer/service restarts.
 - [x] Add in-process maintenance admission gate covering queued/in-flight downloads, source previews, and managed-file deletion.
 - [x] Add app-side atomic maintenance request/acknowledgment protocol and bounded expiry handling.
 - [x] Add the LXC root-helper control loop, env credential updates, bounded recovery, and fake-runner update/rollback tests.
