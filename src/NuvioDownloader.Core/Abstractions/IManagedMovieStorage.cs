@@ -8,6 +8,8 @@ public interface IManagedMovieStorage
 {
     Task<StorageSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ManagedMovieFile>> GetManagedMoviesAsync(CancellationToken cancellationToken = default);
+    Task<MediaFileAvailability> GetMediaFileAvailabilityAsync(string relativePath, CancellationToken cancellationToken = default) =>
+        Task.FromResult(MediaFileAvailability.Unknown);
     string CreateStagingPath(string contentId);
     Task<ManagedMovieFile> PublishAsync(SavedMovie movie, DownloadCandidate candidate, string stagingPath, long sizeBytes, CancellationToken cancellationToken = default);
     Task DeleteManagedMovieAsync(string contentId, CancellationToken cancellationToken = default);

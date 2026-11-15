@@ -256,6 +256,28 @@ public sealed class ManagedMediaStorageTests
     }
 
     [Fact]
+    public async Task IsMediaFilePresentAsync_VerifiesFilesAndRejectsUnsafePaths()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var fixture = await CreateStorageFixtureAsync(root);
+            var media = Path.Combine(root, "media");
+            Directory.CreateDirectory(media);
+            await File.WriteAllTextAsync(Path.Combine(media, "present.mkv"), "video");
+
+            Assert.Equal(MediaFileAvailability.Present, await fixture.Storage.GetMediaFileAvailabilityAsync("present.mkv"));
+            Assert.Equal(MediaFileAvailability.Missing, await fixture.Storage.GetMediaFileAvailabilityAsync("missing.mkv"));
+            Assert.Equal(MediaFileAvailability.Unknown, await fixture.Storage.GetMediaFileAvailabilityAsync("../outside.mkv"));
+            Assert.Equal(MediaFileAvailability.Unknown, await fixture.Storage.GetMediaFileAvailabilityAsync(Path.Combine(media, "present.mkv")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task GetSnapshotAsync_RequiresMatchingMarkersForProductionStorage()
     {
         var root = CreateTestRoot();

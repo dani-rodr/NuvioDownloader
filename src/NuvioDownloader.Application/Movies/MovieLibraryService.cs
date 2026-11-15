@@ -1,6 +1,7 @@
 using NuvioDownloader.Core.Abstractions;
 using NuvioDownloader.Core.Movies;
 using NuvioDownloader.Core.Jellyfin;
+using NuvioDownloader.Core.Storage;
 
 namespace NuvioDownloader.Application.Movies;
 
@@ -12,7 +13,18 @@ public sealed class MovieLibraryService(ILibrarySnapshotStore snapshots, IManage
         var storageSnapshot = await storage.GetSnapshotAsync(cancellationToken);
         var managed = await storage.GetManagedMoviesAsync(cancellationToken);
         var jellyfinMovies = jellyfin is null ? [] : await jellyfin.GetMoviesAsync(cancellationToken);
-        return CombineLibraryMovies(snapshot.Movies, managed, jellyfinMovies, storageSnapshot.MediaRoot);
+        var presentJellyfinItems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var knownJellyfinItems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in jellyfinMovies)
+        {
+            if (item.RelativePath is null || item.IsLocallyDeleted) continue;
+            var availability = await storage.GetMediaFileAvailabilityAsync(item.RelativePath, cancellationToken);
+            if (availability == MediaFileAvailability.Present) presentJellyfinItems.Add(item.JellyfinItemId);
+            if (availability is MediaFileAvailability.Present or MediaFileAvailability.Missing)
+                knownJellyfinItems.Add(item.JellyfinItemId);
+        }
+        return CombineLibraryMovies(snapshot.Movies, managed, jellyfinMovies, storageSnapshot.MediaRoot,
+            presentJellyfinItems, knownJellyfinItems);
     }
 
     public async Task<MovieLibraryPage> QueryMoviesAsync(int offset, int limit, string? search, bool? savedOnly, CancellationToken cancellationToken = default)
@@ -46,13 +58,15 @@ public sealed class MovieLibraryService(ILibrarySnapshotStore snapshots, IManage
         IReadOnlyList<SavedMovie> nuvioMovies,
         IReadOnlyList<ManagedMovieFile> managed,
         IReadOnlyList<JellyfinMovie> jellyfinMovies,
-        string? mediaRoot = null)
+        string? mediaRoot = null,
+        IReadOnlySet<string>? presentJellyfinItems = null,
+        IReadOnlySet<string>? knownJellyfinItems = null)
     {
         var byId = jellyfinMovies.ToDictionary(movie => movie.ContentId, StringComparer.OrdinalIgnoreCase);
         var managedByPath = managed.GroupBy(file => Path.GetFullPath(file.FullPath), PathComparer)
             .Where(group => group.Count() == 1)
             .ToDictionary(group => group.Key, group => group.Single(), PathComparer);
-        var jellyfinPathGroups = jellyfinMovies
+        var jellyfinPathGroups = jellyfinMovies.Where(movie => !movie.IsLocallyDeleted)
             .Select(movie => (Movie: movie, Path: ResolveLocalPath(mediaRoot, movie.RelativePath)))
             .Where(pair => pair.Path is not null && managedByPath.ContainsKey(pair.Path))
             .GroupBy(pair => pair.Path!, PathComparer)
@@ -63,20 +77,27 @@ public sealed class MovieLibraryService(ILibrarySnapshotStore snapshots, IManage
             .ToDictionary(pair => pair.Movie.JellyfinItemId, pair => managedByPath[pair.Path!], StringComparer.OrdinalIgnoreCase);
         var saved = nuvioMovies.Select(movie =>
         {
-            byId.TryGetValue(movie.ContentId, out var local);
+            byId.TryGetValue(movie.ContentId, out var matchedLocal);
+            var local = matchedLocal is { IsLocallyDeleted: false } ? matchedLocal : null;
             var managedFile = managed.FirstOrDefault(file => file.ContentId.Equals(movie.ContentId, StringComparison.OrdinalIgnoreCase));
             if (managedFile is null && local is not null) managedByJellyfinPath.TryGetValue(local.JellyfinItemId, out managedFile);
+            var filePresent = local is not null && presentJellyfinItems?.Contains(local.JellyfinItemId) == true;
+            var availabilityKnown = managedFile is not null || matchedLocal?.IsLocallyDeleted == true
+                || local is not null && knownJellyfinItems?.Contains(local.JellyfinItemId) == true;
             return new MovieLibraryItem(local is null ? movie : movie with
             {
                 Title = string.IsNullOrWhiteSpace(movie.Title) ? local.Title : movie.Title,
                 ReleaseInfo = string.IsNullOrWhiteSpace(movie.ReleaseInfo) ? local.ReleaseInfo : movie.ReleaseInfo,
                 Description = movie.Description ?? local.Description
-            }, managedFile, true, local is not null, local is not null || managedFile?.IsPresent == true, local?.JellyfinItemId);
+            }, managedFile, true, local is not null, filePresent || managedFile?.IsPresent == true,
+                local?.JellyfinItemId ?? matchedLocal?.JellyfinItemId, availabilityKnown);
         }).ToArray();
         var savedIds = saved.Select(item => item.Movie.ContentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var jellyfinOnly = jellyfinMovies.Where(movie => !savedIds.Contains(movie.ContentId)).Select(movie =>
+        var jellyfinOnly = jellyfinMovies.Where(movie => !movie.IsLocallyDeleted && !savedIds.Contains(movie.ContentId)).Select(movie =>
             new MovieLibraryItem(new SavedMovie(movie.JellyfinItemId, movie.ContentId, movie.Title, movie.ReleaseInfo,
-                movie.AddedAt, null, movie.Description), null, false, true, true, movie.JellyfinItemId));
+                movie.AddedAt, null, movie.Description), null, false, true,
+                presentJellyfinItems?.Contains(movie.JellyfinItemId) == true, movie.JellyfinItemId,
+                knownJellyfinItems?.Contains(movie.JellyfinItemId) == true));
         var combined = saved.Concat(jellyfinOnly).ToArray();
         var managedById = managed.ToDictionary(file => file.ContentId, StringComparer.OrdinalIgnoreCase);
         var merged = combined.Select(item =>
@@ -84,7 +105,9 @@ public sealed class MovieLibraryService(ILibrarySnapshotStore snapshots, IManage
             var file = item.ManagedFile;
             if (file is null) managedById.TryGetValue(item.Movie.ContentId, out file);
             if (file is null && item.JellyfinItemId is not null) managedByJellyfinPath.TryGetValue(item.JellyfinItemId, out file);
-            return file is null ? item : item with { ManagedFile = file, IsDownloaded = item.IsDownloaded || file.IsPresent };
+            return file is null ? item : item with { ManagedFile = file,
+                IsDownloaded = item.IsDownloaded || file.IsPresent,
+                IsLocalAvailabilityKnown = true };
         }).ToArray();
         var represented = merged.SelectMany(item => new[] { item.Movie.ContentId, item.ManagedFile?.ContentId })
             .OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -119,5 +142,6 @@ public sealed class MovieLibraryService(ILibrarySnapshotStore snapshots, IManage
 }
 
 public sealed record MovieLibraryItem(SavedMovie Movie, ManagedMovieFile? ManagedFile, bool IsSaved = true,
-    bool IsInJellyfin = false, bool IsDownloaded = false, string? JellyfinItemId = null);
+    bool IsInJellyfin = false, bool IsDownloaded = false, string? JellyfinItemId = null,
+    bool IsLocalAvailabilityKnown = false);
 public sealed record MovieLibraryPage(IReadOnlyList<MovieLibraryItem> Items, int Offset, int Limit, int Total);

@@ -117,10 +117,10 @@ public sealed class JellyfinLibraryClientTests
             var client = CreateClient();
             Assert.True((await client.SyncAsync()).Succeeded);
             await client.MarkLocallyDeletedAsync("41f7a69d-8ac3-4f3d-85f8-85082dc00a01");
-            Assert.Empty(await CreateClient().GetMoviesAsync());
+            Assert.True(Assert.Single(await CreateClient().GetMoviesAsync()).IsLocallyDeleted);
 
             Assert.True((await CreateClient().SyncAsync()).Succeeded);
-            Assert.Empty(await CreateClient().GetMoviesAsync());
+            Assert.True(Assert.Single(await CreateClient().GetMoviesAsync()).IsLocallyDeleted);
             await using (var db = await contexts.CreateDbContextAsync())
             {
                 await db.Database.OpenConnectionAsync();

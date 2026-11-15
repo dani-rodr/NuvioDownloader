@@ -9,7 +9,8 @@ public sealed record JellyfinMovie(
     string? PosterTag,
     string? Description,
     DateTimeOffset SyncedAt,
-    string? RelativePath = null);
+    string? RelativePath = null,
+    bool IsLocallyDeleted = false);
 
 public sealed record JellyfinSyncStatus(
     bool Configured,

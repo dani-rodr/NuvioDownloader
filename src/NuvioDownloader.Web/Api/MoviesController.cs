@@ -22,7 +22,7 @@ public sealed class MoviesController(
         var take = Math.Clamp(limit ?? 100, 1, 200);
         var page = await movies.QueryMoviesAsync(skip, take, search, savedOnly, ct);
         var cached = await estimates.GetFreshBatchAsync(page.Items.Where(item => item.IsSaved).Select(item => item.Movie.ContentId).ToArray(), ct);
-        return Ok(new { items = page.Items.Select(item => new { item.Movie, item.IsSaved, item.IsInJellyfin, item.IsDownloaded, managedFile = SafeManagedFile(item.ManagedFile), sourceEstimate = cached.GetValueOrDefault(item.Movie.ContentId) }), page.Offset, page.Limit, page.Total });
+        return Ok(new { items = page.Items.Select(item => new { item.Movie, item.IsSaved, item.IsInJellyfin, item.IsDownloaded, item.IsLocalAvailabilityKnown, managedFile = SafeManagedFile(item.ManagedFile), sourceEstimate = cached.GetValueOrDefault(item.Movie.ContentId) }), page.Offset, page.Limit, page.Total });
     }
 
     [HttpGet("movies/{contentId}")]
@@ -30,7 +30,7 @@ public sealed class MoviesController(
     {
         var item = (await movies.GetMoviesAsync(ct)).SingleOrDefault(movie => movie.Movie.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase));
         if (item is null) return NotFound();
-        return Ok(new { item.Movie, item.IsSaved, item.IsInJellyfin, item.IsDownloaded, managedFile = SafeManagedFile(item.ManagedFile), sourceEstimate = await estimates.GetFreshAsync(contentId, estimates.CaptureContext(), ct) });
+        return Ok(new { item.Movie, item.IsSaved, item.IsInJellyfin, item.IsDownloaded, item.IsLocalAvailabilityKnown, managedFile = SafeManagedFile(item.ManagedFile), sourceEstimate = await estimates.GetFreshAsync(contentId, estimates.CaptureContext(), ct) });
     }
 
     [HttpGet("movies/{contentId}/source-estimate")]

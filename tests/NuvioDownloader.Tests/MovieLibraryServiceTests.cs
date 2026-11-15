@@ -50,7 +50,7 @@ public sealed class MovieLibraryServiceTests
     }
 
     [Fact]
-    public void CombineLibraryMovies_MergesExactImdbAndPreservesJellyfinAvailabilityWhenManagedRecordIsMissing()
+    public void CombineLibraryMovies_DoesNotTreatJellyfinMembershipAsFileAvailability()
     {
         var saved = Movie("tt123", DateTimeOffset.UtcNow);
         var unavailableRegistry = new ManagedMovieFile(saved.ContentId, saved.Title, "movie.mkv", "/media/movie.mkv", 123,
@@ -63,7 +63,8 @@ public sealed class MovieLibraryServiceTests
         var merged = Assert.Single(result);
         Assert.True(merged.IsSaved);
         Assert.True(merged.IsInJellyfin);
-        Assert.True(merged.IsDownloaded);
+        Assert.False(merged.IsDownloaded);
+        Assert.True(merged.IsLocalAvailabilityKnown);
         Assert.Equal("item-1", merged.JellyfinItemId);
         Assert.Same(unavailableRegistry, merged.ManagedFile);
     }
@@ -79,7 +80,7 @@ public sealed class MovieLibraryServiceTests
 
         Assert.Equal(2, result.Count);
         Assert.Single(result, movie => movie.IsSaved && !movie.IsDownloaded);
-        Assert.Single(result, movie => movie.IsInJellyfin && movie.IsDownloaded);
+        Assert.Single(result, movie => movie.IsInJellyfin && !movie.IsDownloaded && !movie.IsLocalAvailabilityKnown);
     }
 
     [Fact]
@@ -90,13 +91,45 @@ public sealed class MovieLibraryServiceTests
         var jellyfin = new JellyfinMovie("jellyfin:item-3", "item-3", "Local movie", "2020",
             DateTimeOffset.UtcNow, null, null, DateTimeOffset.UtcNow, "Local movie.mkv");
 
-        var result = MovieLibraryService.CombineLibraryMovies([], [managed], [jellyfin], "/media");
+        var result = MovieLibraryService.CombineLibraryMovies([], [managed], [jellyfin], "/media",
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { jellyfin.JellyfinItemId });
 
         var item = Assert.Single(result);
         Assert.False(item.IsSaved);
         Assert.True(item.IsInJellyfin);
         Assert.Equal(managed, item.ManagedFile);
         Assert.True(item.IsDownloaded);
+    }
+
+    [Fact]
+    public void CombineLibraryMovies_TreatsDeletedTombstoneAsKnownAbsentButNotInJellyfin()
+    {
+        var saved = Movie("tt-deleted", DateTimeOffset.UtcNow);
+        var tombstone = new JellyfinMovie("tt-deleted", "item-deleted", "Deleted movie", "2020",
+            DateTimeOffset.UtcNow, null, null, DateTimeOffset.UtcNow, "Deleted movie.mkv", IsLocallyDeleted: true);
+
+        var item = Assert.Single(MovieLibraryService.CombineLibraryMovies([saved], [], [tombstone], "/media"));
+
+        Assert.False(item.IsInJellyfin);
+        Assert.False(item.IsDownloaded);
+        Assert.True(item.IsLocalAvailabilityKnown);
+    }
+
+    [Fact]
+    public void CombineLibraryMovies_ExposesVerifiedMissingFileForNotDownloadedFilter()
+    {
+        var saved = Movie("tt-missing", DateTimeOffset.UtcNow);
+        var jellyfin = new JellyfinMovie("tt-missing", "item-missing", "Missing movie", "2020",
+            DateTimeOffset.UtcNow, null, null, DateTimeOffset.UtcNow, "Missing movie.mkv");
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { jellyfin.JellyfinItemId };
+
+        var item = Assert.Single(MovieLibraryService.CombineLibraryMovies([saved], [], [jellyfin], "/media",
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase), known));
+
+        Assert.True(item.IsSaved);
+        Assert.True(item.IsInJellyfin);
+        Assert.True(item.IsLocalAvailabilityKnown);
+        Assert.False(item.IsDownloaded);
     }
 
     [Fact]

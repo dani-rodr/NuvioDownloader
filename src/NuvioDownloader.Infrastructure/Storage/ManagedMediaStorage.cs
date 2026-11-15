@@ -55,6 +55,24 @@ public sealed class ManagedMediaStorage(IOptions<MediaOptions> options, IMainten
         }
     }
 
+    public Task<MediaFileAvailability> GetMediaFileAvailabilityAsync(string relativePath, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureMediaRootAvailable();
+        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath)) return Task.FromResult(MediaFileAvailability.Unknown);
+        try
+        {
+            var fullPath = Path.GetFullPath(Path.Combine(MediaRoot, relativePath));
+            EnsureWithinMediaRoot(fullPath);
+            EnsureNoReparsePoints(fullPath);
+            return Task.FromResult(File.Exists(fullPath) ? MediaFileAvailability.Present : MediaFileAvailability.Missing);
+        }
+        catch (Exception exception) when (exception is ArgumentException or IOException or NotSupportedException or InvalidOperationException)
+        {
+            return Task.FromResult(MediaFileAvailability.Unknown);
+        }
+    }
+
     public string CreateStagingPath(string contentId)
     {
         EnsureStorageAvailable();

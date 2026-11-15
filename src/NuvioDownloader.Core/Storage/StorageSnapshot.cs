@@ -17,3 +17,10 @@ public sealed record StorageSnapshot(
 public sealed record MovieDeletionPlan(string Token, bool DeletesFolder, IReadOnlyList<string> FileNames);
 
 public sealed record MovieDeletionResult(bool Succeeded, IReadOnlyList<string> DeletedFileNames, bool DeletedFolder, string? SafeError);
+
+public enum MediaFileAvailability
+{
+    Unknown,
+    Missing,
+    Present
+}

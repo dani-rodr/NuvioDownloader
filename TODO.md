@@ -98,6 +98,7 @@
 - [x] Refresh the movie list with Nuvio Watch Progress-sized rows, Nuvio/Metahub poster URLs, Queue/source statuses, independent sync controls, and visible Jellyfin scan progress.
 - [x] Deploy managed-registry-only deletion for Jellyfin-visible movies: exact relative-path association, file/sidecar or dedicated-folder preview, fail-closed storage/path guards, and local deletion followed by a separate Jellyfin scan. Focused race/symlink tests pass; never use a Jellyfin item-delete request or perform real deletion tests.
 - [x] Suppress locally deleted Jellyfin items in the app until a complete snapshot confirms absence, and render completed-file sizes in the shared “Download size” row; preserve Nuvio-saved rows and verify suppression persistence/clearing with tests.
+- [x] Base downloaded status on verified storage presence rather than Jellyfin membership; show unknown when a safe path check is unavailable and add a “Not downloaded” view for saved movies confirmed missing from storage.
 
 ## Optional playback/deployment checks (no app integrations)
 
