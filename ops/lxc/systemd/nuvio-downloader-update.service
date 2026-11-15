@@ -8,6 +8,7 @@ Type=oneshot
 User=root
 Group=root
 UMask=0077
+Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=/tmp/nuvio-downloader-updater
 ExecStart=/usr/local/libexec/nuvio-downloader-updater --run
 TimeoutStartSec=40min
 PrivateTmp=yes
