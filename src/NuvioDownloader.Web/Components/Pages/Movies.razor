@@ -1037,17 +1037,19 @@
         DownloadStatus.Validating => "Validating file",
         DownloadStatus.NoSources => "Source unavailable",
         DownloadStatus.Failed => "Download failed",
-        DownloadStatus.Cancelled => "Cancelled",
+        DownloadStatus.Cancelled => CurrentSourceStatusText(contentId),
         DownloadStatus.Completed => "Download complete",
-        _ => _previewing.Contains(contentId) ? "Checking sources"
-            : _previews.TryGetValue(contentId, out var preview) ? preview.Status switch
-            {
-                MovieSourcePreviewStatus.Available => "Available to download",
-                MovieSourcePreviewStatus.NoSources => "Source unavailable",
-                _ => "Not checked"
-            }
-            : "Not checked"
+        _ => CurrentSourceStatusText(contentId)
     };
+
+    private string CurrentSourceStatusText(string contentId) => _previewing.Contains(contentId) ? "Checking sources"
+        : _previews.TryGetValue(contentId, out var preview) ? preview.Status switch
+        {
+            MovieSourcePreviewStatus.Available => "Available to download",
+            MovieSourcePreviewStatus.NoSources => "Source unavailable",
+            _ => "Not checked"
+        }
+        : "Not checked";
 
     private static string StatusClass(DownloadJobSnapshot? job) => job?.Status switch
     {
