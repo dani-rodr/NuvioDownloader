@@ -35,6 +35,9 @@
 - [x] Release B: default automatic updates on only when settings are absent; preserve explicit opt-out and fail closed to off for corrupt, incomplete, or unsupported settings in app and helper.
 - [ ] Set `TRUSTED_PROXY_IPS=192.168.0.134` in the deployment `.env` and verify the HTTPS administrator-login route (Cloudflare Access is optional defense in depth).
 - [x] Add the HTTPS-only write-only integration credential editor and protected, allowlisted credential-to-env helper path; admin credentials remain excluded.
+- [x] Add an administrator-session JSON API for cached movies/library/storage/logs, explicit movie actions, settings and updater control; require CSRF for mutations and keep secret-bearing integration values write-only.
+- [x] Move the default library page to `/movies`, retain `/` as a redirect, and add bounded log polling plus a scrollable log view.
+- [ ] Review API contract coverage for grouped actions, complete log paging/live-tail behavior, and authenticated OpenAPI documentation before expanding public use.
 - [x] Add scheduled/manual image update checks, configurable frequency, idle-only application, and digest-pinned rollback in the LXC helper.
 - [x] Add in-process maintenance admission gate covering queued/in-flight downloads, source previews, and managed-file deletion.
 - [x] Add app-side atomic maintenance request/acknowledgment protocol and bounded expiry handling.

@@ -2,6 +2,7 @@
 @rendermode InteractiveServer
 @attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
 @inject NuvioDownloader.Core.Logging.IApplicationEventLog EventLog
+@implements IAsyncDisposable
 
 <PageTitle>Logs</PageTitle>
 
@@ -37,7 +38,7 @@
     }
     else
     {
-        <div class="log-list">
+        <div class="log-list log-viewer" role="log" aria-live="polite" aria-label="Recent application events">
             @foreach (var entry in FilteredEvents)
             {
                 <article class="log-entry">
@@ -62,11 +63,16 @@
     private string _severity = "All";
     private bool _loading;
     private bool _error;
+    private readonly CancellationTokenSource _lifetime = new();
 
     private IEnumerable<NuvioDownloader.Core.Logging.ApplicationEvent> FilteredEvents =>
         _severity == "All" ? _events : _events.Where(entry => entry.Severity.Equals(_severity, StringComparison.OrdinalIgnoreCase));
 
-    protected override Task OnInitializedAsync() => RefreshAsync();
+    protected override async Task OnInitializedAsync()
+    {
+        await RefreshAsync();
+        _ = PollAsync(_lifetime.Token);
+    }
 
     private async Task RefreshAsync()
     {
@@ -74,7 +80,7 @@
         _error = false;
         try
         {
-            _events = await EventLog.ReadRecentAsync(200);
+            _events = await EventLog.ReadRecentAsync(500);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -85,6 +91,24 @@
         {
             _loading = false;
         }
+    }
+
+    private async Task PollAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+                await InvokeAsync(RefreshAsync);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+        return ValueTask.CompletedTask;
     }
 
     private static string SeverityClass(string severity) => severity.ToUpperInvariant() switch

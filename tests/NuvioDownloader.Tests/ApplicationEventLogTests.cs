@@ -59,6 +59,27 @@ public sealed class ApplicationEventLogTests
     }
 
     [Fact]
+    public async Task ReadAfterAsync_ReturnsOnlyEventsAfterTheCursorInIdOrder()
+    {
+        var root = CreateRoot();
+        using var loggerFactory = LoggerFactory.Create(_ => { });
+        try
+        {
+            var eventLog = new SqliteApplicationEventLog(root, loggerFactory.CreateLogger<SqliteApplicationEventLog>());
+            await eventLog.WriteAsync("Information", "test.one", "One");
+            await eventLog.WriteAsync("Information", "test.two", "Two");
+            await eventLog.WriteAsync("Information", "test.three", "Three");
+
+            var initial = await eventLog.ReadRecentAsync(3);
+            var result = await eventLog.ReadAfterAsync(initial[0].Id, 10);
+
+            Assert.Equal(["test.two", "test.three"], result.Select(entry => entry.Code));
+            Assert.True(result[0].Id < result[1].Id);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public async Task ReadRecentAsync_ImportsAllLegacyLogsOnceAndRemovesFiles()
     {
         var root = CreateRoot();

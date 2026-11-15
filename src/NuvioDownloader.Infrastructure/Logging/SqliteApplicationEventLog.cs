@@ -73,17 +73,40 @@ public sealed class SqliteApplicationEventLog : IApplicationEventLog
             await using var connection = await OpenAsync(cancellationToken);
             await ImportLegacyAsync(connection, cancellationToken);
             await using var command = connection.CreateCommand();
-            command.CommandText = "SELECT Timestamp, Severity, Code, Message, ContentId, MovieTitle, CorrelationId FROM ApplicationEvents ORDER BY Timestamp DESC, Id DESC LIMIT $count;";
+            command.CommandText = "SELECT Id, Timestamp, Severity, Code, Message, ContentId, MovieTitle, CorrelationId FROM ApplicationEvents ORDER BY Timestamp DESC, Id DESC LIMIT $count;";
             command.Parameters.AddWithValue("$count", count);
             var events = new List<ApplicationEvent>(count);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                events.Add(new ApplicationEvent(new DateTimeOffset(reader.GetInt64(0), TimeSpan.Zero), reader.GetString(1),
-                    reader.GetString(2), reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
-                    reader.IsDBNull(5) ? null : reader.GetString(5), reader.IsDBNull(6) ? null : reader.GetString(6)));
+                events.Add(new ApplicationEvent(new DateTimeOffset(reader.GetInt64(1), TimeSpan.Zero), reader.GetString(2),
+                    reader.GetString(3), reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetString(5),
+                    reader.IsDBNull(6) ? null : reader.GetString(6), reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetInt64(0)));
             }
             events.Reverse();
+            return events;
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<IReadOnlyList<ApplicationEvent>> ReadAfterAsync(long afterId, int count = 200, CancellationToken cancellationToken = default)
+    {
+        count = Math.Clamp(count, 1, MaximumReadCount);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            await using var connection = await OpenAsync(cancellationToken);
+            await ImportLegacyAsync(connection, cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT Id, Timestamp, Severity, Code, Message, ContentId, MovieTitle, CorrelationId FROM ApplicationEvents WHERE Id > $afterId ORDER BY Id LIMIT $count;";
+            command.Parameters.AddWithValue("$afterId", Math.Max(0, afterId));
+            command.Parameters.AddWithValue("$count", count);
+            var events = new List<ApplicationEvent>(count);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                events.Add(new ApplicationEvent(new DateTimeOffset(reader.GetInt64(1), TimeSpan.Zero), reader.GetString(2),
+                    reader.GetString(3), reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetString(5),
+                    reader.IsDBNull(6) ? null : reader.GetString(6), reader.IsDBNull(7) ? null : reader.GetString(7), reader.GetInt64(0)));
             return events;
         }
         finally { _gate.Release(); }

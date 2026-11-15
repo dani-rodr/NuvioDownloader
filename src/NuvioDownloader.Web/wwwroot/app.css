@@ -108,6 +108,8 @@ h1, h2, h3, p { color: inherit; }
 .settings-card p:last-child { margin-bottom: 0; }
 .configuration-only { border-left: 2px solid #c59b4d; padding-left: .8rem; }
 .log-list { overflow: hidden; }
+.log-viewer { height: min(70vh, 52rem); overflow: auto; overscroll-behavior: contain; }
+.log-viewer .log-entry { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .88rem; }
 .log-entry { padding: 1rem 1.2rem; }
 .log-entry + .log-entry { border-top: 1px solid var(--border); }
 .log-entry p { margin: .45rem 0; }

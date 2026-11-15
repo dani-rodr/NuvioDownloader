@@ -7,7 +7,8 @@ public sealed record ApplicationEvent(
     string Message,
     string? ContentId = null,
     string? MovieTitle = null,
-    string? CorrelationId = null);
+    string? CorrelationId = null,
+    long Id = 0);
 
 public interface IApplicationEventLog
 {
@@ -23,4 +24,7 @@ public interface IApplicationEventLog
     Task<IReadOnlyList<ApplicationEvent>> ReadRecentAsync(
         int count = 200,
         CancellationToken cancellationToken = default);
+
+    async Task<IReadOnlyList<ApplicationEvent>> ReadAfterAsync(long afterId, int count = 200, CancellationToken cancellationToken = default) =>
+        (await ReadRecentAsync(count, cancellationToken)).Where(item => item.Id > afterId).ToArray();
 }

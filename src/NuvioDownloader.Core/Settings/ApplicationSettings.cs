@@ -22,7 +22,8 @@ public sealed record UpdateStatusSnapshot(
     string Message,
     DateTimeOffset? LastCheckAt,
     DateTimeOffset? UpdatedAt,
-    string? AvailableDigest = null);
+    string? AvailableDigest = null,
+    string? RequestId = null);
 
 public interface IApplicationSettingsStore
 {

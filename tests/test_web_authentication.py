@@ -1,4 +1,5 @@
 import http.client
+import json
 import os
 import shutil
 import socket
@@ -147,7 +148,7 @@ class WebAuthenticationSmokeTests(unittest.TestCase):
         app = WebApp("127.0.0.1", include_admin=True)
         self.addCleanup(app.close)
 
-        for path in ("/", "/settings", "/logs", "/not-found", "/Error"):
+        for path in ("/", "/movies", "/settings", "/logs", "/not-found", "/Error"):
             with self.subTest(path=path):
                 status, response, _ = app.request("GET", path)
                 self.assertEqual(302, status)
@@ -213,11 +214,11 @@ class WebAuthenticationSmokeTests(unittest.TestCase):
 
         nav_logout_form = None
         nav_logout_cookies = dict(auth_cookies)
-        for path in ("/", "/settings", "/logs"):
+        for path in ("/movies", "/settings", "/logs"):
             with self.subTest(authenticated_path=path):
                 status, page_response, body = app.request("GET", path, {"X-Forwarded-Proto": "https", "Cookie": auth_cookie_header})
                 self.assertEqual(200, status)
-                if path == "/":
+                if path == "/movies":
                     self.assertIn(b"Movies", body)
                     self.assertIn(b"Sign out", body)
                     self.assertIn(b'name="__RequestVerificationToken"', body)
@@ -231,14 +232,32 @@ class WebAuthenticationSmokeTests(unittest.TestCase):
         )
         self.assertEqual(200, status)
         self.assertIn(b"__RequestVerificationToken", logout_page)
-        self.assertEqual(200, app.request("GET", "/", {"X-Forwarded-Proto": "https", "Cookie": auth_cookie_header})[0])
+        root_status, root_response, _ = app.request("GET", "/", {"X-Forwarded-Proto": "https", "Cookie": auth_cookie_header})
+        self.assertEqual(302, root_status)
+        self.assertEqual("/movies", root_response.getheader("Location"))
+        logout_cookie_header = self.cookie_header(nav_logout_cookies)
+        self.assertEqual(401, app.request("GET", "/api/v1/movies")[0])
+        csrf_status, csrf_response, csrf_body = app.request("GET", "/api/v1/session/csrf", {
+            "X-Forwarded-Proto": "https", "Cookie": auth_cookie_header,
+        })
+        self.assertEqual(200, csrf_status)
+        nav_logout_cookies.update(self.cookies(csrf_response))
+        csrf = json.loads(csrf_body)
+        mutation_headers = {
+            "X-Forwarded-Proto": "https", "Cookie": self.cookie_header(nav_logout_cookies),
+            "Content-Type": "application/json", csrf["headerName"]: csrf["requestToken"],
+        }
+        self.assertEqual(200, app.request("PUT", "/api/v1/settings/library/check-interval-minutes", mutation_headers, '{"value":30}')[0])
+        self.assertEqual(400, app.request("PUT", "/api/v1/settings/library/check-interval-minutes", {
+            "X-Forwarded-Proto": "https", "Cookie": self.cookie_header(nav_logout_cookies), "Content-Type": "application/json",
+        }, '{"value":30}')[0])
         self.assertIsNotNone(nav_logout_form)
         status, logout_response, _ = app.request(
             "POST", "/admin/logout",
             {
                 "X-Forwarded-Proto": "https",
                 "Content-Type": "application/x-www-form-urlencoded",
-                "Cookie": self.cookie_header(nav_logout_cookies),
+                "Cookie": logout_cookie_header,
             },
             urlencode({"__RequestVerificationToken": nav_logout_form["__RequestVerificationToken"]}),
         )

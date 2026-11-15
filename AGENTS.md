@@ -45,3 +45,11 @@
 
 - Keep this file short and actionable: durable instructions for future coding sessions, not historical state. Put project/setup details in `README.md` and remaining work in `TODO.md`.
 - Update this file when project scope, safety boundaries, or durable operational decisions change. Never put credentials or secret values here.
+
+## Management API
+
+- Keep management endpoints under `/api/v1` in the existing authenticated Web process; use the Administrator cookie session, verified HTTPS, and antiforgery validation on every state-changing request. Do not add a second credential store or cross-origin access without an explicit security review.
+- Return explicit safe DTOs only. Never serialize source candidates, stream URLs/headers, integration secret values, raw helper responses, environment values, or managed-file absolute paths.
+- Keep movie/library semantics and maintenance/storage safety rules shared with existing services. User-triggered APIs must not turn reads into remote work, bypass source revalidation, or relax managed-file deletion constraints.
+- Keep image updates and credential changes routed through the restricted updater/helper control channel; never add Docker/socket/shell access to the Web process.
+- Application event API/UI reads must remain bounded and redacted; do not expose raw container or infrastructure logs by reading files from the Web process.

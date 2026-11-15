@@ -74,6 +74,24 @@ The Web App uses Blazor Interactive Server rendering. `nuvio.db` in `APP_STATE_D
 
 The app authenticates every application page and interactive operation with the configured Administrator role; only minimal static assets, generic health checks, and login are anonymous. Login and credential submission require verified HTTPS. Behind a TLS proxy, forwarded headers are trusted only from exact `TRUSTED_PROXY_IPS` values and one hop; never trust the whole LAN. Cloudflare Access is optional defense in depth, not a substitute for app authentication.
 
+### Management API
+
+The administrator-only, versioned JSON API is hosted by the same Web process at `/api/v1`; `/movies` is the canonical library page and `/` redirects there. API requests use the same HTTPS administrator login cookie as the UI. Obtain a request-verification token from `GET /api/v1/session/csrf` and send it in the returned header for every POST, PUT, or DELETE. API authentication failures return 401/403 responses rather than redirecting API clients to the HTML login page. Responses are marked `no-store`; cross-origin access is not enabled.
+
+The currently implemented route groups are:
+
+| Group | Routes |
+|---|---|
+| System | `GET /system/status` |
+| Movies | `GET /movies`, `GET /movies/{contentId}`, `POST /movies/{contentId}/source-checks`, `POST /movies/{contentId}/downloads`, `POST /movies/{contentId}/download-cancellation`, `DELETE /movies/{contentId}/managed-file`, `POST /movie-batches` |
+| Library | `GET /library/status`, `POST /library/checks`, `GET /library/changes` |
+| Storage and jobs | `GET /storage`, `GET /downloads` |
+| Settings | `GET /settings`, `GET/PUT /settings/library/check-interval-minutes`, `GET/PUT /settings/updates`, individual automatic-update/check-frequency routes, and `GET/PUT /settings/integrations` plus individual integration-field routes |
+| Updates | `GET /updates/status`, `POST /updates/checks`, `POST /updates/applications`, `GET /operations/{operationId}` for the current update request |
+| Logs | `GET /logs` with bounded limit and severity/code/content-ID filters; `afterId` supports incremental reads |
+
+Integration-setting reads reveal only whether a value is configured. Update submissions are write-only and retain the allowlist/helper path; administrator credentials, environment dumps, stream URLs, headers, candidate objects, and managed-file absolute paths are never returned. Movie batches are capped at 50 IDs and report per-item outcomes. Updates remain digest-pinned and are applied only by the separate privileged updater. The API intentionally does not expose Docker, shell, filesystem, or raw infrastructure-log access. It does not currently offer OpenAPI/Swagger, durable general-purpose operation history, or a cursor for loading older log pages.
+
 ## Current behavior and safety
 
 - Movies render from the last complete SQLite snapshot. A hosted checker runs at startup and on the configured interval (default 15 minutes); manual refresh is available. Failed/incomplete reads preserve the prior snapshot. The first successful read is a baseline; later membership changes appear in Changes.

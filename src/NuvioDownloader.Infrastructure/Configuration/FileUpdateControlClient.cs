@@ -81,7 +81,8 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
                 ? value
                 : null;
             var available = status.HelperAvailable && status.Status is not ("RegistryCredentialMissing" or "RegistryAuthenticationFailed" or "RollbackFailed" or "UnexpectedFailure");
-            return new UpdateStatusSnapshot(available, status.CredentialEditorAvailable, status.Status, SafeMessages[status.Status], lastCheck, updatedAt, digest);
+            var requestId = Guid.TryParseExact(status.RequestId, "N", out _) ? status.RequestId : null;
+            return new UpdateStatusSnapshot(available, status.CredentialEditorAvailable, status.Status, SafeMessages[status.Status], lastCheck, updatedAt, digest, requestId);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -179,7 +180,8 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         string Status,
         string? UpdatedAt,
         string? LastCheckAt,
-        string? AvailableDigest);
+        string? AvailableDigest,
+        string? RequestId = null);
 
     private sealed record UpdateOperationRequest(int SchemaVersion, string RequestId, string Action,
         DateTimeOffset CreatedAtUtc, string? TargetDigest);
