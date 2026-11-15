@@ -265,7 +265,8 @@ public sealed class JellyfinLibraryClient(
         if (requestUri.Host != baseUri.Host || requestUri.Port != baseUri.Port || requestUri.Scheme != baseUri.Scheme)
             throw new InvalidOperationException("The Jellyfin request path is invalid.");
         using var request = new HttpRequestMessage(method, requestUri);
-        request.Headers.TryAddWithoutValidation("X-Emby-Token", configuration.ApiKey);
+        request.Headers.Authorization = new AuthenticationHeaderValue(
+            "MediaBrowser", $"Token=\"{Uri.EscapeDataString(configuration.ApiKey)}\"");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         var response = await clients.CreateClient("jellyfin").SendAsync(request,

@@ -37,6 +37,8 @@ public sealed class JellyfinLibraryClientTests
 
             handler.Page = MoviePage("First snapshot");
             Assert.True((await client.SyncAsync()).Succeeded);
+            Assert.Equal("MediaBrowser Token=\"test-only\"", handler.AuthorizationHeader);
+            Assert.False(handler.UsedLegacyTokenHeader);
             handler.Page = MoviePage("Updated snapshot");
             Assert.True((await client.SyncAsync()).Succeeded);
             Assert.Equal("Updated snapshot", Assert.Single(await client.GetMoviesAsync()).Title);
@@ -106,8 +108,12 @@ public sealed class JellyfinLibraryClientTests
         public HttpStatusCode SystemInfoStatus { get; set; } = HttpStatusCode.OK;
         public int TargetedNotificationCount { get; private set; }
         public int FullScanCount { get; private set; }
+        public string? AuthorizationHeader { get; private set; }
+        public bool UsedLegacyTokenHeader { get; private set; }
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            AuthorizationHeader = request.Headers.Authorization?.ToString();
+            UsedLegacyTokenHeader |= request.Headers.Contains("X-Emby-Token");
             var path = request.RequestUri?.AbsolutePath;
             if (path == "/Library/Media/Updated") TargetedNotificationCount++;
             if (path == "/Library/Refresh") FullScanCount++;
