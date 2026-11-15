@@ -118,6 +118,16 @@ public sealed class JellyfinLibraryClientTests
             Assert.True((await client.SyncAsync()).Succeeded);
             Assert.Single(await client.GetMoviesAsync());
             await client.MarkLocallyDeletedAsync("41f7a69d-8ac3-4f3d-85f8-85082dc00a01");
+            await using (var db = await contexts.CreateDbContextAsync())
+            {
+                await db.Database.OpenConnectionAsync();
+                await using var command = db.Database.GetDbConnection().CreateCommand();
+                command.CommandText = "SELECT (SELECT COUNT(*) FROM JellyfinMovies), (SELECT COUNT(*) FROM JellyfinLocalDeletions);";
+                await using var reader = await command.ExecuteReaderAsync();
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal(1L, reader.GetInt64(0));
+                Assert.Equal(1L, reader.GetInt64(1));
+            }
             Assert.True(Assert.Single(await CreateClient().GetMoviesAsync()).IsLocallyDeleted);
 
             Assert.True((await CreateClient().SyncAsync()).Succeeded);
