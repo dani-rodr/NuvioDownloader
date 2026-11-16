@@ -9,7 +9,7 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly HashSet<string> SafeStates = new(StringComparer.Ordinal)
     {
-        "Waiting", "UpToDate", "UpdateAvailable", "Draining", "Updated", "RolledBack", "DeferredBusy",
+        "Waiting", "UpToDate", "UpdateAvailable", "Preparing", "CancellingWork", "Downloading", "Installing", "Restarting", "Draining", "Updated", "RolledBack", "Failed", "DeferredBusy",
         "RegistryCredentialMissing", "RegistryCredentialInvalid", "RegistryAuthenticationFailed", "DockerUnavailable", "DockerOperationFailed",
         "ComposeUnavailable", "ComposeOperationFailed", "ImageDigestUnavailable", "MediaStorageUnavailable",
         "MediaStorageMarkerMismatch", "ReadinessFailed", "RollbackFailed", "UnexpectedFailure",
@@ -23,6 +23,12 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         ["UpToDate"] = "The installed image is current.",
         ["UpdateAvailable"] = "A newer image is available.",
         ["Draining"] = "Waiting for active application work to finish.",
+        ["Preparing"] = "Preparing the verified update.",
+        ["CancellingWork"] = "Cancelling queued work and waiting for safe cleanup.",
+        ["Downloading"] = "Downloading the latest verified image.",
+        ["Installing"] = "Installing the verified image.",
+        ["Restarting"] = "Restarting the application and checking readiness.",
+        ["Failed"] = "The update failed; check updater status and recovery state.",
         ["Updated"] = "The new image passed readiness checks.",
         ["RolledBack"] = "The update failed readiness checks; the previous image was restored.",
         ["DeferredBusy"] = "Application work did not become idle before the deadline; no update was applied.",
@@ -51,8 +57,6 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         ["CredentialRecoveryRequired"] = "Credential recovery is required; maintenance remains closed.",
         ["TargetDigestNotAvailable"] = "The requested image is no longer the currently verified available update."
     };
-    private readonly SemaphoreSlim _requestGate = new(1, 1);
-    private DateTimeOffset _lastRequestAt = DateTimeOffset.MinValue;
     private string InboxPath => options.Value.InboxPath;
     private string StatusPath => options.Value.StatusPath;
 
@@ -70,7 +74,6 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
             var status = await JsonSerializer.DeserializeAsync<HelperStatus>(stream, JsonOptions, cancellationToken);
             if (status is null || status.SchemaVersion != 1 || !SafeStates.Contains(status.Status)
                 || !DateTimeOffset.TryParse(status.UpdatedAt, out var updatedAt)
-                || DateTimeOffset.UtcNow - updatedAt.ToUniversalTime() > TimeSpan.FromMinutes(20)
                 || updatedAt > DateTimeOffset.UtcNow.AddMinutes(2))
             {
                 return UnavailableStatus();
@@ -82,7 +85,8 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
                 : null;
             var available = status.HelperAvailable && status.Status is not ("RegistryCredentialMissing" or "RegistryAuthenticationFailed" or "RollbackFailed" or "UnexpectedFailure");
             var requestId = Guid.TryParseExact(status.RequestId, "N", out _) ? status.RequestId : null;
-            return new UpdateStatusSnapshot(available, status.CredentialEditorAvailable, status.Status, SafeMessages[status.Status], lastCheck, updatedAt, digest, requestId);
+            return new UpdateStatusSnapshot(available, status.CredentialEditorAvailable, status.Status, SafeMessages[status.Status], lastCheck, updatedAt, digest, requestId,
+                SafeVersion(status.RunningVersion), SafeVersion(status.LatestVersion));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -97,42 +101,15 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
     public async Task<string> RequestCheckAsync(CancellationToken cancellationToken = default)
         => await RequestOperationAsync("CheckOnly", null, cancellationToken);
 
-    public async Task<string> RequestApplyAsync(string digest, CancellationToken cancellationToken = default)
-    {
-        if (digest.Length != 71 || !digest.StartsWith("sha256:", StringComparison.Ordinal)
-            || digest.AsSpan(7).IndexOfAnyExcept("0123456789abcdef") >= 0)
-            throw new InvalidOperationException("The verified update digest is invalid.");
-
-        var status = await ReadStatusAsync(cancellationToken);
-        if (!status.HelperAvailable || status.Status != "UpdateAvailable"
-            || !string.Equals(status.AvailableDigest, digest, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException("The requested image is not the currently verified available update.");
-        }
-
-        return await RequestOperationAsync("Apply", digest, cancellationToken);
-    }
-
     public async Task<string> RequestUpdateNowAsync(CancellationToken cancellationToken = default)
     {
-        var status = await ReadStatusAsync(cancellationToken);
-        if (!status.HelperAvailable)
-            throw new InvalidOperationException("The update helper is not ready.");
         return await RequestOperationAsync("UpdateNow", null, cancellationToken);
     }
 
     private async Task<string> RequestOperationAsync(string action, string? digest, CancellationToken cancellationToken)
     {
-        var status = await ReadStatusAsync(cancellationToken);
-        if (!status.HelperAvailable) throw new InvalidOperationException("The update helper is not ready.");
-        await _requestGate.WaitAsync(cancellationToken);
         try
         {
-            if (DateTimeOffset.UtcNow - _lastRequestAt < TimeSpan.FromMinutes(1))
-            {
-                throw new InvalidOperationException("An update operation was requested recently. Wait a minute before requesting another.");
-            }
-
             var inbox = new DirectoryInfo(InboxPath);
             if (!inbox.Exists || (inbox.Attributes & FileAttributes.ReparsePoint) != 0)
             {
@@ -165,21 +142,20 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
                 }
             }
 
-            _lastRequestAt = DateTimeOffset.UtcNow;
             return id;
         }
         catch (IOException)
         {
             throw new InvalidOperationException("The update helper is not ready.");
         }
-        finally
-        {
-            _requestGate.Release();
-        }
     }
 
     private static UpdateStatusSnapshot UnavailableStatus() =>
         new(false, false, "NotInstalled", "The LXC update helper is not installed or has not reported recently.", null, null);
+
+    private static string? SafeVersion(string? value) => value is { Length: <= 64 }
+        && System.Text.RegularExpressions.Regex.IsMatch(value, "^(?:v[0-9][0-9A-Za-z.+-]* · )?[0-9a-f]{7}$")
+        ? value : null;
 
     private sealed record HelperStatus(
         int SchemaVersion,
@@ -189,7 +165,9 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         string? UpdatedAt,
         string? LastCheckAt,
         string? AvailableDigest,
-        string? RequestId = null);
+        string? RequestId = null,
+        string? RunningVersion = null,
+        string? LatestVersion = null);
 
     private sealed record UpdateOperationRequest(int SchemaVersion, string RequestId, string Action,
         DateTimeOffset CreatedAtUtc, string? TargetDigest);

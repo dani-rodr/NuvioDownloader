@@ -39,8 +39,9 @@
 - [x] Move the default library page to `/movies`, retain `/` as a redirect, and add bounded log polling plus a scrollable log view.
 - [x] Replace management Minimal APIs with authenticated feature-specific attribute-routed MVC controllers, share movie query/eligibility/batch execution and storage projection in Application, simplify settings routes, and remove Changes/inert integration endpoints. OpenAPI remains out of scope.
 - [x] Move administrator login/logout to Razor Pages and render all UI timestamps in the browser's local timezone (Manila fallback).
-- [x] Add scheduled/manual image update checks, configurable frequency, idle-only application, and digest-pinned rollback in the LXC helper.
-- [x] Use a recurring calendar trigger for the LXC updater timer so helper status remains fresh across timer/service restarts.
+- [ ] Complete manual-only updater flow: remove scheduled checks/preferences, add immediate restricted-helper activation, safely cancel update-affected downloads, and show version/progress in Settings.
+- [ ] Add focused tests for update cancellation (including no restart after cancellation), already-current images, pull failure, readiness failure, rollback, and safe publication/deletion boundaries; run full Release suite.
+- [ ] Commit/push and verify image plus updater artifact CI for the exact commit; coordinate the approved app/helper rollout on CT 106 and verify readiness, version, status, and credential fencing.
 - [x] Add in-process maintenance admission gate covering queued/in-flight downloads, source previews, and managed-file deletion.
 - [x] Add app-side atomic maintenance request/acknowledgment protocol and bounded expiry handling.
 - [x] Add the LXC root-helper control loop, env credential updates, bounded recovery, and fake-runner update/rollback tests.
@@ -48,7 +49,6 @@
 - [x] Deploy Release A source-size correction (`8d31aff`) to LXC 106 at immutable digest `sha256:020876879188878629ed16b589ca5c8a02189d8058e9498225e8f1c43b232d7f`; verify readiness, all four control mounts, UID 1000 access, anonymous redirect, HTTPS login, fresh idle/release acknowledgment, and restore the updater timer.
 - [x] Deploy Release B at `sha256:467d98f7102306e84e4445f97276dafabc3bae1db6311306cfdc86228607cc43` after fresh maintenance-window confirmation; verify fresh idle/release acknowledgments, readiness, control mounts, helper availability, automatic-updates-on, and restore the enabled timer.
 - [x] Deploy initial source-size scanning from `fe505d3b2139d5cfa76d318137555a41fb49af15`; verify previous-revision migration compatibility, CI, restricted online backup/restore, readiness, schema marker, scan outcomes, fresh idle acknowledgment, and updater-timer restoration.
-- [ ] User: sign in and verify the authenticated Settings page shows the helper available and automatic updates enabled. Do not submit credentials or start a real download as part of this check.
 - [x] Refresh the Movies, Settings, Logs, sign-in, and sign-out UI with a consistent dark-only design; add selectable movies, safe existing-operation bulk actions, and a newest-first saved-movie fit estimate for storage.
 
 ## SQLite library cache and history

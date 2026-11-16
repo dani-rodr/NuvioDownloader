@@ -21,7 +21,7 @@ public sealed class SettingsController(
         var saved = await settings.ReadAsync(ct);
         var updater = await updates.ReadStatusAsync(ct);
         var jellyfin = await jellyfinConfiguration.GetStatusAsync(ct);
-        return Ok(new { updatePreferences = saved.Settings, saved.IsCorrupt, saved.IsMissing,
+        return Ok(new { settings = saved.Settings, saved.IsCorrupt, saved.IsMissing,
             libraryCheckIntervalMinutes = await libraryChecks.GetIntervalMinutesAsync(ct), updateStatus = updater,
             integrations = new { nuvio = new { emailConfigured = Configured("NUVIO_EMAIL"), passwordConfigured = Configured("NUVIO_PASSWORD"), apiKeyConfigured = Configured("NUVIO_API_KEY") },
                 aioStreams = new { manifestUrlConfigured = Configured("AIOSTREAMS_MANIFEST_URL"), uuidConfigured = Configured("AIOSTREAMS_USER_UUID"), passwordConfigured = Configured("AIOSTREAMS_USER_PASSWORD") },
@@ -33,17 +33,6 @@ public sealed class SettingsController(
     [HttpPut("library")]
     public async Task<IActionResult> SaveLibrary([FromBody] LibrarySettingsInput input, CancellationToken ct)
     { await libraryChecks.SetIntervalMinutesAsync(input.CheckIntervalMinutes); return Ok(new { checkIntervalMinutes = await libraryChecks.GetIntervalMinutesAsync(ct) }); }
-
-    [HttpPut("updates")]
-    public async Task<IActionResult> SaveUpdates([FromBody] ApplicationSettings input, CancellationToken ct)
-    {
-        if (input.SchemaVersion != 1 || !Enum.IsDefined(input.UpdateFrequency)) return BadRequest();
-        var current = await settings.ReadAsync(ct);
-        if (current.IsCorrupt) return Conflict(new ProblemDetails { Status = 409, Title = "Saved update settings are corrupt; repair is required." });
-        var saved = input with { AutoManageSavedMovies = current.Settings.AutoManageSavedMovies };
-        await settings.SaveAsync(saved, ct);
-        return Ok(saved);
-    }
 
     [HttpPut("auto-manage")]
     public async Task<IActionResult> SaveAutoManage([FromBody] AutoManageInput input, CancellationToken ct)

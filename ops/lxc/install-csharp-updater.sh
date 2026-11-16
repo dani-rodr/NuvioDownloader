@@ -6,7 +6,7 @@ DEST=/usr/local/libexec/nuvio-downloader-updater
 SOURCE=${1:?Pass the verified self-contained C# updater executable.}
 EXPECTED_SHA256=${2:?Pass the checksum from the trusted build artifact.}
 UPDATE_SERVICE=${3:?Pass the C# updater service unit.}
-UPDATE_TIMER=${4:?Pass the updater timer unit.}
+UPDATE_PATH=${4:?Pass the immediate updater path unit.}
 RECOVERY_DB=${5:?Pass the verified pre-cutover SQLite recovery backup.}
 RECOVERY_SHA256=${6:?Pass the recovery backup SHA-256 digest.}
 
@@ -41,19 +41,22 @@ if ! grep -Eq '^[[:space:]]*user:[[:space:]]*"?1000:1000"?[[:space:]]*$' "$ROOT/
     echo "The app must remain on numeric UID:GID 1000:1000." >&2
     exit 1
 fi
-for file in "$UPDATE_SERVICE" "$UPDATE_TIMER"; do
+for file in "$UPDATE_SERVICE" "$UPDATE_PATH"; do
     if [ ! -f "$file" ] || [ -L "$file" ]; then
         echo "A trusted updater or credential-helper installation file is missing." >&2
         exit 1
     fi
 done
-if systemctl is-active --quiet nuvio-downloader-update.service \
-    || systemctl is-active --quiet nuvio-downloader-update.timer; then
-    echo "Updater units must be inactive during the coordinated cutover." >&2
+if systemctl is-active --quiet nuvio-downloader-update.service; then
+    echo "The updater service must be inactive during the coordinated cutover." >&2
     exit 1
 fi
 if [ -e "$ROOT/control/update-transaction.json" ] || [ -e "$ROOT/control/maintenance/maintenance-request.json" ]; then
     echo "A transaction or maintenance request is still present; resolve it before cutover." >&2
+    exit 1
+fi
+if [ -e "$ROOT/control/inbox/update-operation.json" ]; then
+    echo "A pending update request must be resolved before helper cutover." >&2
     exit 1
 fi
 if find "$ROOT/control/inbox" -maxdepth 1 -type f -name 'credentials-*.json' -print -quit | grep -q .; then
@@ -94,20 +97,19 @@ if [ -e "$DEST" ]; then
     BACKUP="$ROOT/control/backups/nuvio-downloader-updater.previous-$STAMP"
     install -o root -g root -m 0600 -- "$DEST" "$BACKUP"
 fi
-if systemctl is-enabled --quiet nuvio-downloader-update.timer; then
-    systemctl disable nuvio-downloader-update.timer
-fi
+systemctl disable --now nuvio-downloader-update.timer >/dev/null 2>&1 || true
 mv -f -- "$STAGED" "$DEST"
 
 install -o root -g root -m 0644 -- "$UPDATE_SERVICE" /etc/systemd/system/.nuvio-downloader-update.service.stage
-install -o root -g root -m 0644 -- "$UPDATE_TIMER" /etc/systemd/system/.nuvio-downloader-update.timer.stage
+install -o root -g root -m 0644 -- "$UPDATE_PATH" /etc/systemd/system/.nuvio-downloader-update.path
 mv -f /etc/systemd/system/.nuvio-downloader-update.service.stage /etc/systemd/system/nuvio-downloader-update.service
-mv -f /etc/systemd/system/.nuvio-downloader-update.timer.stage /etc/systemd/system/nuvio-downloader-update.timer
 
 if [ -e "$OLD_PYTHON_UPDATER" ]; then rm -- "$OLD_PYTHON_UPDATER"; fi
 rm -f -- "$ROOT/control/update-helper-state.json"
 systemctl daemon-reload
+rm -f /etc/systemd/system/nuvio-downloader-update.timer
+systemctl daemon-reload
+systemctl enable --now nuvio-downloader-update.path
 
-echo "C# image updater and credential operation handler installed; the updater timer remains disabled."
-echo "Verify the app, then enable nuvio-downloader-update.timer."
+echo "C# updater installed with immediate request activation; image updates remain manual-only."
 if [ -n "$BACKUP" ]; then echo "Previous C# updater retained at $BACKUP"; fi

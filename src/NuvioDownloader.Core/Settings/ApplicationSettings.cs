@@ -1,17 +1,7 @@
 namespace NuvioDownloader.Core.Settings;
 
-public enum UpdateCheckFrequency
-{
-    FifteenMinutes,
-    Hourly,
-    EverySixHours,
-    Daily
-}
-
 public sealed record ApplicationSettings(
     int SchemaVersion = 1,
-    bool AutomaticUpdatesEnabled = true,
-    UpdateCheckFrequency UpdateFrequency = UpdateCheckFrequency.FifteenMinutes,
     bool AutoManageSavedMovies = false,
     DateTimeOffset? AutoManageEnabledAt = null,
     string? AutoManageProfileGeneration = null);
@@ -26,7 +16,9 @@ public sealed record UpdateStatusSnapshot(
     DateTimeOffset? LastCheckAt,
     DateTimeOffset? UpdatedAt,
     string? AvailableDigest = null,
-    string? RequestId = null);
+    string? RequestId = null,
+    string? RunningVersion = null,
+    string? LatestVersion = null);
 
 public interface IApplicationSettingsStore
 {
@@ -38,7 +30,6 @@ public interface IUpdateControlClient
 {
     Task<UpdateStatusSnapshot> ReadStatusAsync(CancellationToken cancellationToken = default);
     Task<string> RequestCheckAsync(CancellationToken cancellationToken = default);
-    Task<string> RequestApplyAsync(string digest, CancellationToken cancellationToken = default);
     Task<string> RequestUpdateNowAsync(CancellationToken cancellationToken = default);
 }
 

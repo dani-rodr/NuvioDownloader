@@ -41,6 +41,21 @@ public sealed class MaintenanceGateTests
     }
 
     [Fact]
+    public async Task CancellationCleanup_IsCountedAfterAdmissionCloses()
+    {
+        var gate = new MaintenanceGate();
+        gate.BeginDrain();
+        using var cleanup = gate.EnterCancellationCleanup();
+
+        Assert.Equal(1, gate.ActiveOperations);
+        Assert.False(gate.WaitForIdleAsync().IsCompleted);
+
+        cleanup.Dispose();
+        await gate.WaitForIdleAsync();
+        Assert.Equal(0, gate.ActiveOperations);
+    }
+
+    [Fact]
     public void EndDrain_DoesNotDisposeDrainTokenWhileOperationLeaseIsActive()
     {
         var gate = new MaintenanceGate();

@@ -184,29 +184,15 @@
     <section class="settings-card">
         <div class="settings-content">
             <h2 class="h5">Application updates</h2>
-            <div class="form-check form-switch mb-3">
-                <input id="auto-updates" class="form-check-input" type="checkbox" @bind="_automaticUpdatesEnabled" disabled="@(!_status.HelperAvailable || _settingsCorrupt)" />
-                <label class="form-check-label" for="auto-updates">Automatically apply updates (on by default)</label>
-            </div>
-            <div class="mb-3" style="max-width: 20rem">
-                <label class="form-label" for="update-frequency">Check frequency</label>
-                <select id="update-frequency" class="form-select" @bind="_updateFrequency" disabled="@(!_status.HelperAvailable || _settingsCorrupt)">
-                    <option value="FifteenMinutes">Every 15 minutes</option>
-                    <option value="Hourly">Hourly</option>
-                    <option value="EverySixHours">Every 6 hours</option>
-                    <option value="Daily">Daily</option>
-                </select>
-            </div>
             <div class="d-flex gap-2 flex-wrap">
-                <button class="btn btn-primary" @onclick="SaveUpdateSettingsAsync" disabled="@(!_status.HelperAvailable || _saving || _settingsCorrupt)">Save update preferences</button>
-                <button class="btn btn-outline-primary" @onclick="CheckForUpdatesAsync" disabled="@(!_status.HelperAvailable || _checking)">@(_checking ? "Requesting…" : "Check for updates")</button>
-                <button class="btn btn-warning" @onclick="RequestUpdateNowAsync" disabled="@(!_status.HelperAvailable || _checking || !IsSecureAdminSession())">Update now</button>
+                <button class="btn btn-outline-primary" @onclick="CheckLatestAsync" disabled="@(!_status.HelperAvailable || _checking)">@(_checking ? "Checking…" : "Check latest")</button>
                 @if (_status.Status == "UpdateAvailable" && _status.AvailableDigest is not null)
                 {
-                    <button class="btn btn-warning" @onclick="ApplyAvailableUpdateAsync" disabled="@(!_status.HelperAvailable || _checking || !_status.AvailableDigest.StartsWith("sha256:", StringComparison.Ordinal))">Apply verified update</button>
+                    <button class="btn btn-warning" @onclick="RequestUpdateNowAsync" disabled="@(!_status.HelperAvailable || _checking || !IsSecureAdminSession())">Update now</button>
                 }
-                <button class="btn btn-outline-secondary" @onclick="RefreshStatusAsync" disabled="@_loadingStatus">Refresh status</button>
             </div>
+            @if (_status.RunningVersion is not null) { <p class="small mt-3 mb-1"><strong>Running:</strong> @_status.RunningVersion</p> }
+            @if (_status.LatestVersion is not null) { <p class="small mb-1"><strong>Latest available:</strong> @_status.LatestVersion</p> }
             <p class="small mt-3 mb-1"><strong>Updater:</strong> @_status.Message</p>
             @if (_status.LastCheckAt is not null)
             {
@@ -220,24 +206,14 @@
             {
                 <p class="small mt-2" role="status">@_statusMessage</p>
             }
-            <p class="small muted mt-2 mb-0">Manual checks only report an available image. Applying requires its verified digest and an idle application; scheduled automatic updates follow the saved preference.</p>
-            @if (_settingsCorrupt)
-            {
-                <p class="text-danger mt-2 mb-0">Saved update settings were invalid. Automatic updates are disabled and defaults are shown.</p>
-            }
+            <p class="small muted mt-2 mb-0">Updates are manual. Update now verifies the latest image before safely cancelling queued work and applying it.</p>
         </div>
     </section>
 </section>
 
 @code {
-    private NuvioDownloader.Core.Settings.ApplicationSettings _settings = new();
-    private bool _automaticUpdatesEnabled;
-    private NuvioDownloader.Core.Settings.UpdateCheckFrequency _updateFrequency = NuvioDownloader.Core.Settings.UpdateCheckFrequency.FifteenMinutes;
     private NuvioDownloader.Core.Settings.UpdateStatusSnapshot _status = new(false, false, "NotInstalled", "The LXC update helper is not installed or has not reported recently.", null, null);
-    private bool _settingsCorrupt;
-    private bool _saving;
     private bool _checking;
-    private bool _loadingStatus;
     private string? _statusMessage;
     private string? _credentialMessage;
     private bool _savingCredentials;
@@ -265,11 +241,7 @@
 
     protected override async Task OnInitializedAsync()
     {
-        var result = await SettingsStore.ReadAsync();
-        _settings = result.Settings;
-        _automaticUpdatesEnabled = _settings.AutomaticUpdatesEnabled;
-        _updateFrequency = _settings.UpdateFrequency;
-        _settingsCorrupt = result.IsCorrupt;
+        _ = await SettingsStore.ReadAsync();
         try
         {
             _libraryCheckInterval = await LibraryCheckPreferences.GetIntervalMinutesAsync();
@@ -279,6 +251,12 @@
             _libraryCheckMessage = "The saved library-check interval is unavailable or invalid.";
         }
         await RefreshStatusAsync();
+        try
+        {
+            var requestId = await UpdateControl.RequestCheckAsync();
+            _ = RefreshStatusAfterCheckAsync(requestId);
+        }
+        catch (InvalidOperationException) { }
         await RefreshJellyfinStatusAsync();
     }
 
@@ -418,33 +396,7 @@
     private string Configured(params string[] keys) =>
         keys.All(key => !string.IsNullOrWhiteSpace(Configuration[key])) ? "Configured" : "Not configured";
 
-    private async Task SaveUpdateSettingsAsync()
-    {
-        if (!IsSecureAdminSession() || !_status.HelperAvailable || _settingsCorrupt)
-        {
-            return;
-        }
-
-        _saving = true;
-        _statusMessage = null;
-        try
-        {
-            _settings = _settings with { AutomaticUpdatesEnabled = _automaticUpdatesEnabled, UpdateFrequency = _updateFrequency };
-            await SettingsStore.SaveAsync(_settings);
-            _statusMessage = "Update preferences saved.";
-            _settingsCorrupt = false;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            _statusMessage = "Update preferences could not be saved.";
-        }
-        finally
-        {
-            _saving = false;
-        }
-    }
-
-    private async Task CheckForUpdatesAsync()
+    private async Task CheckLatestAsync()
     {
         if (!IsSecureAdminSession() || !_status.HelperAvailable)
         {
@@ -456,30 +408,7 @@
         try
         {
             await UpdateControl.RequestCheckAsync();
-            _statusMessage = "Update check requested. Refresh status in a few minutes.";
-        }
-        catch (InvalidOperationException exception)
-        {
-            _statusMessage = exception.Message;
-        }
-        finally
-        {
-            _checking = false;
-        }
-    }
-
-    private async Task ApplyAvailableUpdateAsync()
-    {
-        var digest = _status.AvailableDigest;
-        if (!IsSecureAdminSession() || !_status.HelperAvailable || _status.Status != "UpdateAvailable" || digest is null)
-            return;
-
-        _checking = true;
-        _statusMessage = null;
-        try
-        {
-            await UpdateControl.RequestApplyAsync(digest);
-            _statusMessage = "Apply request accepted. The helper will drain active work before replacing the app.";
+            await PollUpdateStatusAsync(applying: false);
         }
         catch (InvalidOperationException exception)
         {
@@ -498,7 +427,7 @@
         try
         {
             confirmed = await JavaScript.InvokeAsync<bool>("confirm",
-                "Check for the latest image and apply it now? The updater will wait for active work to finish; downloads will not be cancelled.");
+                "Verify the latest image, then cancel queued downloads and source checks and safely finish active cleanup/publication/deletion before updating?");
         }
         catch (Microsoft.JSInterop.JSException)
         {
@@ -512,7 +441,7 @@
         try
         {
             await UpdateControl.RequestUpdateNowAsync();
-            _statusMessage = "Update requested. The updater will verify the latest image, wait for active work to finish, then apply it if available.";
+            await PollUpdateStatusAsync(applying: true);
         }
         catch (InvalidOperationException exception)
         {
@@ -573,16 +502,44 @@
 
     private async Task RefreshStatusAsync()
     {
-        _loadingStatus = true;
-        try
+        _status = await UpdateControl.ReadStatusAsync();
+    }
+
+    private async Task RefreshStatusAfterCheckAsync(string requestId)
+    {
+        for (var attempt = 0; attempt < 60; attempt++)
         {
-            _status = await UpdateControl.ReadStatusAsync();
-        }
-        finally
-        {
-            _loadingStatus = false;
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            await InvokeAsync(RefreshStatusAsync);
+            if (_status.RequestId == requestId && _status.Status != "Downloading")
+            {
+                return;
+            }
         }
     }
+
+    private async Task PollUpdateStatusAsync(bool applying)
+    {
+        for (var attempt = 0; attempt < 120; attempt++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            await RefreshStatusAsync();
+            if (IsTerminalUpdateStatus(_status.Status)
+                || !applying && _status.Status == "UpdateAvailable")
+            {
+                _statusMessage = _status.Message;
+                return;
+            }
+        }
+        _statusMessage = "Updater is still working; status will continue to refresh when you check again.";
+    }
+
+    private static bool IsTerminalUpdateStatus(string status) => status is
+        "UpToDate" or "Updated" or "RolledBack" or "Failed" or "DeferredBusy" or "ReadinessFailed" or "RollbackFailed"
+        or "RegistryCredentialMissing" or "RegistryCredentialInvalid" or "RegistryAuthenticationFailed" or "DockerUnavailable"
+        or "DockerOperationFailed" or "ComposeUnavailable" or "ComposeOperationFailed" or "ImageDigestUnavailable"
+        or "RollbackReferenceUnavailable" or "MediaStorageUnavailable" or "MediaStorageMarkerMismatch" or "UnexpectedFailure"
+        or "ControlStorageUnavailable" or "ConfigurationUnavailable" or "ConfigurationPermissionsInvalid";
 
     private bool IsSecureAdminSession() => Navigation.Uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
 

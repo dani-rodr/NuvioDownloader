@@ -56,6 +56,17 @@ public sealed class MaintenanceGate : IMaintenanceGate
         }
     }
 
+    public IDisposable EnterCancellationCleanup()
+    {
+        lock (_sync)
+        {
+            if (!_draining) throw new InvalidOperationException("Cancellation cleanup is only valid during maintenance.");
+            if (_activeOperations++ == 0)
+                _idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return new OperationLease(this);
+        }
+    }
+
     public void BeginDrain()
     {
         CancellationTokenSource? cancellation = null;

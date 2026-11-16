@@ -86,7 +86,7 @@ public sealed class LegacyApplicationSettingsImporter(
             }
 
             var settings = document.RootElement.Deserialize<ApplicationSettings>(JsonOptions);
-            if (settings is null || settings.SchemaVersion != 1 || !Enum.IsDefined(settings.UpdateFrequency))
+            if (settings is null || settings.SchemaVersion != 1)
             {
                 return CorruptSettings();
             }
@@ -105,7 +105,7 @@ public sealed class LegacyApplicationSettingsImporter(
     }
 
     private ApplicationSettingsReadResult CorruptSettings() =>
-        new(new ApplicationSettings(AutomaticUpdatesEnabled: false), IsCorrupt: true);
+        new(new ApplicationSettings(), IsCorrupt: true);
 
     private static bool HasRequiredProperties(JsonElement root)
     {
@@ -115,9 +115,7 @@ public sealed class LegacyApplicationSettingsImporter(
         }
 
         var names = root.EnumerateObject().Select(property => property.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return names.Contains("schemaVersion")
-            && names.Contains("automaticUpdatesEnabled")
-            && names.Contains("updateFrequency");
+        return names.Contains("schemaVersion");
     }
 
 }

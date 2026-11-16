@@ -42,11 +42,13 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         ValidateImageTag(newTag);
         ValidateStorageMarkers();
         await ComposeAsync(["config", "--quiet"], TimeSpan.FromSeconds(60), cancellationToken);
+        await WriteStatusAsync(request.RequestId, "Preparing", "Preparing the verified update and recovery state.", request.TargetDigest, cancellationToken);
 
         var transactionWritten = false;
         DateTimeOffset expiry;
         try
         {
+            await WriteStatusAsync(request.RequestId, "CancellingWork", "Cancelling queued work and waiting for safe cleanup.", request.TargetDigest, cancellationToken);
             await WriteMaintenanceRequestAsync(request.RequestId, clock.GetUtcNow() + _timeouts.Drain, cancellationToken);
             if (!await WaitForIdleAsync(request.RequestId, null, _timeouts.Drain, cancellationToken))
             {
@@ -68,9 +70,11 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         try
         {
             await WriteMaintenanceRequestAsync(request.RequestId, expiry, cancellationToken);
+            await WriteStatusAsync(request.RequestId, "Installing", "Installing the verified image.", request.TargetDigest, cancellationToken);
             await ReplaceImageTagAsync(newTag, cancellationToken);
             await ComposeAsync(["config", "--quiet"], TimeSpan.FromSeconds(60), cancellationToken);
             await ComposeAsync(["up", "-d", "--force-recreate", "--pull", "never"], TimeSpan.FromSeconds(120), cancellationToken);
+            await WriteStatusAsync(request.RequestId, "Restarting", "Restarting the application and checking readiness.", request.TargetDigest, cancellationToken);
             if (!await WaitForHealthyAsync(_timeouts.Readiness, cancellationToken))
                 throw new UpdaterOperationException("ReadinessFailed");
             var startedAt = await ReadContainerStartedAtAsync(cancellationToken);
@@ -449,7 +453,7 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
 
     private async Task WriteMaintenanceRequestAsync(string requestId, DateTimeOffset expiresAt, CancellationToken cancellationToken, string operation = "Update")
     {
-        await AtomicJsonAsync(MaintenancePath, new { schemaVersion = 1, requestId, operation, expiresAt },
+        await AtomicJsonAsync(MaintenancePath, new { schemaVersion = 1, requestId, operation, expiresAt, cancelQueuedWork = operation == "Update" },
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead, cancellationToken, group: 1000);
     }
 
@@ -458,6 +462,7 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
 
     private async Task WriteStatusAsync(string requestId, string status, string message, string? digest, CancellationToken cancellationToken)
     {
+        var previous = await ReadBoundedJsonAsync<StatusMetadata>(StatusPath, cancellationToken);
         var payload = new
         {
             schemaVersion = 1,
@@ -467,11 +472,16 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
             message,
             requestId,
             availableDigest = IsDigest(digest) ? digest : null,
+            runningVersion = status == "Updated" ? previous?.LatestVersion : previous?.RunningVersion,
+            latestVersion = previous?.LatestVersion,
+            lastCheckAt = previous?.LastCheckAt,
             updatedAt = clock.GetUtcNow()
         };
         await AtomicJsonAsync(StatusPath, payload, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead,
             cancellationToken, group: 1000);
     }
+
+    private sealed record StatusMetadata(string? RunningVersion, string? LatestVersion, DateTimeOffset? LastCheckAt);
 
     private async Task<UpdateTransaction?> ReadTransactionAsync(CancellationToken cancellationToken)
     {

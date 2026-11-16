@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the restricted updater immediately when a request is submitted
+
+[Path]
+PathExists=/opt/nuvio-downloader/control/inbox/update-operation.json
+Unit=nuvio-downloader-update.service
+
+[Install]
+WantedBy=multi-user.target

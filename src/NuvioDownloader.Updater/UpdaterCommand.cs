@@ -75,26 +75,6 @@ internal static class UpdaterCommand
             }
 
             var request = await UpdaterRequestReader.ReadAsync(RequestPath, cancellationToken, enforceLinuxLayout: true);
-            var scheduled = request is null;
-            UpdaterSettings? settings = null;
-            if (scheduled)
-            {
-                settings = await UpdaterSchedule.ReadSettingsAsync(
-                    Path.Combine(RootPath, "state", "nuvio.db"), enforceLinuxLayout: true, cancellationToken);
-                var lastCheckAt = await UpdaterSchedule.ReadLastCheckAtAsync(
-                    Path.Combine(RootPath, "control", "status", "update-status.json"), cancellationToken);
-                if (!UpdaterSchedule.IsDue(lastCheckAt, settings.FrequencyMinutes, TimeProvider.System.GetUtcNow()))
-                {
-                    var probe = new RegistryProbe(RootPath, new ProcessRunner(), TimeProvider.System);
-                    await probe.RecordWaitingAsync(lastCheckAt, cancellationToken);
-                    await output.WriteLineAsync("{\"schemaVersion\":1,\"status\":\"Waiting\"}");
-                    return 0;
-                }
-
-                request = new UpdaterRequest(ProtocolVersion, Guid.NewGuid().ToString("N"), "CheckOnly",
-                    TimeProvider.System.GetUtcNow(), null);
-            }
-
             if (request is null)
             {
                 await output.WriteLineAsync("{\"schemaVersion\":1,\"status\":\"NoRequest\"}");
@@ -107,29 +87,23 @@ internal static class UpdaterCommand
                 {
                     var probe = new RegistryProbe(RootPath, new ProcessRunner(), TimeProvider.System);
                     var checkRequest = request with { Action = "CheckOnly" };
-                    var result = await probe.CheckOnlyAsync(checkRequest, cancellationToken, acquireProcessLock: false);
-                    if (request.Action == "UpdateNow" && result.Status == "UpdateAvailable" && result.AvailableDigest is { } manualDigest)
+                    try
                     {
-                        var applyRequest = new UpdaterRequest(ProtocolVersion, Guid.NewGuid().ToString("N"),
-                            "Apply", TimeProvider.System.GetUtcNow(), manualDigest);
-                        result = await applier.ApplyAsync(applyRequest, cancellationToken, acquireProcessLock: false);
+                        var result = await probe.CheckOnlyAsync(checkRequest, cancellationToken, acquireProcessLock: false);
+                        if (request.Action == "UpdateNow" && result.Status == "UpdateAvailable" && result.AvailableDigest is { } manualDigest)
+                        {
+                            var applyRequest = new UpdaterRequest(ProtocolVersion, Guid.NewGuid().ToString("N"),
+                                "Apply", TimeProvider.System.GetUtcNow(), manualDigest);
+                            result = await applier.ApplyAsync(applyRequest, cancellationToken, acquireProcessLock: false);
+                        }
+                        await output.WriteLineAsync(JsonSerializer.Serialize(result, JsonOptions));
+                        return 0;
                     }
-                    else if (scheduled && settings is { IsValid: true, AutomaticUpdatesEnabled: true }
-                        && result.Status == "UpdateAvailable" && result.AvailableDigest is { } targetDigest)
+                    catch (UpdaterOperationException exception)
                     {
-                        var applyRequest = new UpdaterRequest(ProtocolVersion, Guid.NewGuid().ToString("N"),
-                            "Apply", TimeProvider.System.GetUtcNow(), targetDigest);
-                        result = await applier.ApplyAsync(applyRequest, cancellationToken, acquireProcessLock: false);
+                        await probe.RecordFailureAsync(request.RequestId, exception.Code, CancellationToken.None);
+                        throw;
                     }
-                    await output.WriteLineAsync(JsonSerializer.Serialize(result, JsonOptions));
-                    return 0;
-                }
-
-                if (request.Action == "Apply")
-                {
-                    var result = await applier.ApplyAsync(request, cancellationToken, acquireProcessLock: false);
-                    await output.WriteLineAsync(JsonSerializer.Serialize(result, JsonOptions));
-                    return 0;
                 }
 
                 await output.WriteLineAsync(JsonSerializer.Serialize(new UpdaterResult(
@@ -141,8 +115,7 @@ internal static class UpdaterCommand
             }
             finally
             {
-                if (!scheduled)
-                    UpdaterRequestReader.DeleteConsumed(RequestPath);
+                UpdaterRequestReader.DeleteConsumed(RequestPath);
             }
         }
         catch (UpdaterProtocolException)
@@ -222,14 +195,13 @@ internal static class UpdaterRequestReader
             || request.SchemaVersion != ProtocolVersion
             || !Guid.TryParseExact(request.RequestId, "N", out var requestGuid)
             || !string.Equals(requestGuid.ToString("N"), request.RequestId, StringComparison.Ordinal)
-            || request.Action is not ("CheckOnly" or "UpdateNow" or "Apply")
+            || request.Action is not ("CheckOnly" or "UpdateNow")
             || request.CreatedAtUtc.Offset != TimeSpan.Zero
             || request.CreatedAtUtc > DateTimeOffset.UtcNow.AddMinutes(2)
             || request.CreatedAtUtc < DateTimeOffset.UtcNow.AddMinutes(-10)
             || request.TargetDigest is not null && !IsDigest(request.TargetDigest))
             throw new UpdaterProtocolException();
-        if ((request.Action is "CheckOnly" or "UpdateNow") && request.TargetDigest is not null
-            || request.Action == "Apply" && request.TargetDigest is null)
+        if (request.TargetDigest is not null)
             throw new UpdaterProtocolException();
         return request;
     }

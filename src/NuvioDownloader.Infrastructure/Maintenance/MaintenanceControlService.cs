@@ -73,6 +73,7 @@ public sealed class MaintenanceControlService(
         if (request.SchemaVersion != 1
             || !Guid.TryParseExact(request.RequestId, "N", out _)
             || request.Operation is not ("Update" or "CredentialChange")
+            || request.CancelQueuedWork && request.Operation != "Update"
             || request.ExpiresAt <= DateTimeOffset.UtcNow
             || request.ExpiresAt > DateTimeOffset.UtcNow.AddHours(1))
         {
@@ -89,6 +90,8 @@ public sealed class MaintenanceControlService(
 
             _activeRequestId = request.RequestId;
             gate.BeginDrain();
+            if (request.CancelQueuedWork && downloads is not null)
+                await downloads.CancelForMaintenanceAsync(cancellationToken);
             _lastState = null;
             _lastActiveCount = null;
             await eventLog.WriteAsync("Information", "maintenance.drain_started", "Maintenance drain started.", correlationId: request.RequestId, cancellationToken: cancellationToken);

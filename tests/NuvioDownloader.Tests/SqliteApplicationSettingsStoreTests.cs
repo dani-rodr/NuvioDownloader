@@ -10,16 +10,14 @@ namespace NuvioDownloader.Tests;
 public sealed class SqliteApplicationSettingsStoreTests
 {
     [Fact]
-    public async Task ReadAsync_ImportsLegacyExplicitOptOutOnce()
+    public async Task ReadAsync_ImportsCurrentSettingsAndDeletesLegacyFile()
     {
         await using var fixture = await Fixture.CreateAsync();
-        await fixture.WriteLegacyAsync(new ApplicationSettings(1, false, UpdateCheckFrequency.Hourly));
+        await fixture.WriteLegacyAsync(new ApplicationSettings());
 
         var result = await fixture.Store.ReadAsync();
 
         Assert.False(result.IsCorrupt);
-        Assert.False(result.Settings.AutomaticUpdatesEnabled);
-        Assert.Equal(UpdateCheckFrequency.Hourly, result.Settings.UpdateFrequency);
         Assert.False(File.Exists(Path.Combine(fixture.Root, "app-settings.json")));
     }
 
@@ -28,15 +26,13 @@ public sealed class SqliteApplicationSettingsStoreTests
     {
         await using var fixture = await Fixture.CreateAsync();
         await fixture.Store.ReadAsync();
-        await fixture.Store.SaveAsync(new ApplicationSettings(1, false, UpdateCheckFrequency.Daily));
+        await fixture.Store.SaveAsync(new ApplicationSettings());
 
         // A stale legacy file is not an ongoing settings channel once SQLite is initialized.
-        await fixture.WriteLegacyAsync(new ApplicationSettings(1, true, UpdateCheckFrequency.EverySixHours));
+        await fixture.WriteLegacyAsync(new ApplicationSettings());
         var result = await fixture.Store.ReadAsync();
 
         Assert.False(result.IsCorrupt);
-        Assert.False(result.Settings.AutomaticUpdatesEnabled);
-        Assert.Equal(UpdateCheckFrequency.Daily, result.Settings.UpdateFrequency);
         Assert.False(File.Exists(Path.Combine(fixture.Root, "app-settings.json")));
     }
 
@@ -45,14 +41,12 @@ public sealed class SqliteApplicationSettingsStoreTests
     {
         await using var fixture = await Fixture.CreateAsync();
         await fixture.Store.ReadAsync();
-        await fixture.Store.SaveAsync(new ApplicationSettings(1, false, UpdateCheckFrequency.Hourly));
+        await fixture.Store.SaveAsync(new ApplicationSettings());
         await File.WriteAllTextAsync(Path.Combine(fixture.Root, "app-settings.json"), "{broken");
 
         var result = await fixture.Store.ReadAsync();
 
         Assert.False(result.IsCorrupt);
-        Assert.False(result.Settings.AutomaticUpdatesEnabled);
-        Assert.Equal(UpdateCheckFrequency.Hourly, result.Settings.UpdateFrequency);
         Assert.False(File.Exists(Path.Combine(fixture.Root, "app-settings.json")));
     }
 
@@ -61,13 +55,11 @@ public sealed class SqliteApplicationSettingsStoreTests
     {
         await using var fixture = await Fixture.CreateAsync();
         await fixture.Store.ReadAsync();
-        await fixture.Store.SaveAsync(new ApplicationSettings(1, false, UpdateCheckFrequency.Daily));
+        await fixture.Store.SaveAsync(new ApplicationSettings());
         File.Delete(Path.Combine(fixture.Root, "app-settings.json"));
 
         var result = await fixture.Store.ReadAsync();
 
-        Assert.False(result.Settings.AutomaticUpdatesEnabled);
-        Assert.Equal(UpdateCheckFrequency.Daily, result.Settings.UpdateFrequency);
         Assert.False(File.Exists(Path.Combine(fixture.Root, "app-settings.json")));
     }
 
@@ -79,7 +71,7 @@ public sealed class SqliteApplicationSettingsStoreTests
         File.Delete(Path.Combine(fixture.Root, "app-settings.json"));
         Directory.CreateDirectory(Path.Combine(fixture.Root, "app-settings.json"));
 
-        await fixture.Store.SaveAsync(new ApplicationSettings(1, false, UpdateCheckFrequency.Daily));
+        await fixture.Store.SaveAsync(new ApplicationSettings());
 
         var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
         {
@@ -88,11 +80,10 @@ public sealed class SqliteApplicationSettingsStoreTests
         await using var connection = new Microsoft.Data.Sqlite.SqliteConnection(connectionString);
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT AutomaticUpdatesEnabled, UpdateFrequency FROM ApplicationSettings WHERE Id = 1;";
+        command.CommandText = "SELECT AutoManageSavedMovies FROM ApplicationSettings WHERE Id = 1;";
         await using var reader = await command.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
         Assert.Equal(0, reader.GetInt32(0));
-        Assert.Equal(UpdateCheckFrequency.Daily.ToString(), reader.GetString(1));
     }
 
     [Fact]
@@ -101,12 +92,10 @@ public sealed class SqliteApplicationSettingsStoreTests
         await using var fixture = await Fixture.CreateAsync();
         await fixture.Store.ReadAsync();
 
-        await fixture.Store.SaveAsync(new ApplicationSettings(1, false, UpdateCheckFrequency.Hourly, AutoManageSavedMovies: true));
+        await fixture.Store.SaveAsync(new ApplicationSettings(AutoManageSavedMovies: true));
         var result = await fixture.Store.ReadAsync();
 
         Assert.True(result.Settings.AutoManageSavedMovies);
-        Assert.False(result.Settings.AutomaticUpdatesEnabled);
-        Assert.Equal(UpdateCheckFrequency.Hourly, result.Settings.UpdateFrequency);
     }
 
     [Fact]

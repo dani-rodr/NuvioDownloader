@@ -6,6 +6,7 @@ public interface IMaintenanceGate
     int ActiveOperations { get; }
     CancellationToken DrainToken { get; }
     IDisposable EnterOperation(string operationName);
+    IDisposable EnterCancellationCleanup();
     void BeginDrain();
     Task WaitForIdleAsync(CancellationToken cancellationToken = default);
     Task WaitForAdmissionAsync(CancellationToken cancellationToken = default);

@@ -24,7 +24,7 @@ public sealed class SqliteApplicationSettingsStore(
             {
                 var projection = await legacyImporter.ReadAsync(cancellationToken);
                 if (projection.IsCorrupt)
-                    return new ApplicationSettingsReadResult(new ApplicationSettings(AutomaticUpdatesEnabled: false), IsCorrupt: true);
+                    return new ApplicationSettingsReadResult(new ApplicationSettings(), IsCorrupt: true);
 
                 var initial = projection.Settings with
                 {
@@ -61,8 +61,6 @@ public sealed class SqliteApplicationSettingsStore(
             var wasAutoManaging = row?.AutoManageSavedMovies == true;
             row ??= new ApplicationSettingsRow { Id = 1 };
             row.SchemaVersion = settings.SchemaVersion;
-            row.AutomaticUpdatesEnabled = settings.AutomaticUpdatesEnabled;
-            row.UpdateFrequency = settings.UpdateFrequency.ToString();
             row.AutoManageSavedMovies = settings.AutoManageSavedMovies;
             if (settings.AutoManageSavedMovies)
             {
@@ -91,8 +89,6 @@ public sealed class SqliteApplicationSettingsStore(
     {
         Id = 1,
         SchemaVersion = settings.SchemaVersion,
-        AutomaticUpdatesEnabled = settings.AutomaticUpdatesEnabled,
-        UpdateFrequency = settings.UpdateFrequency.ToString(),
         AutoManageSavedMovies = settings.AutoManageSavedMovies,
         AutoManageEnabledAt = settings.AutoManageEnabledAt,
         AutoManageProfileGeneration = settings.AutoManageProfileGeneration,
@@ -101,21 +97,19 @@ public sealed class SqliteApplicationSettingsStore(
     private static ApplicationSettings FromRow(ApplicationSettingsRow row)
     {
         if (row.SchemaVersion != 1
-            || !Enum.TryParse<UpdateCheckFrequency>(row.UpdateFrequency, ignoreCase: false, out var frequency)
-            || !Enum.IsDefined(frequency)
             || (row.AutoManageSavedMovies && row.AutoManageEnabledAt is null)
             || (!row.AutoManageSavedMovies && (row.AutoManageEnabledAt is not null || row.AutoManageProfileGeneration is not null))
             || (row.AutoManageEnabledAt is { Offset: var offset } && offset != TimeSpan.Zero)
             || row.AutoManageProfileGeneration is { } generation && (generation.Length is 0 or > 128
                 || generation.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not '-' and not '_')))
             throw new InvalidDataException("The SQLite application settings row is corrupt or unsupported.");
-        return new ApplicationSettings(row.SchemaVersion, row.AutomaticUpdatesEnabled, frequency, row.AutoManageSavedMovies,
+        return new ApplicationSettings(row.SchemaVersion, row.AutoManageSavedMovies,
             row.AutoManageEnabledAt, row.AutoManageProfileGeneration);
     }
 
     private static void Validate(ApplicationSettings settings)
     {
-        if (settings.SchemaVersion != 1 || !Enum.IsDefined(settings.UpdateFrequency))
+        if (settings.SchemaVersion != 1)
             throw new ArgumentException("Application settings contain an unsupported value.", nameof(settings));
     }
 }

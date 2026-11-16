@@ -172,6 +172,29 @@ public sealed class DownloadCoordinator(
     public IReadOnlyList<DownloadJobSnapshot> GetJobs() =>
         _jobs.Values.OrderByDescending(job => job.UpdatedAt).ToArray();
 
+    public async Task CancelForMaintenanceAsync(CancellationToken cancellationToken)
+    {
+        using var cleanup = maintenanceGate.EnterCancellationCleanup();
+        foreach (var (contentId, cancellation) in _cancellations)
+        {
+            try { cancellation.Cancel(); }
+            catch (ObjectDisposedException) { continue; }
+            await _pendingQueue.MarkCancelledAsync(contentId, cancellationToken);
+        }
+
+        while (_queue.Reader.TryRead(out var queued))
+        {
+            if (queued.Cancellation.IsCancellationRequested) await FinishCancelledAsync(queued);
+            else PauseQueuedDownload(queued);
+        }
+        var pausedCount = _pausedDownloads.Count;
+        for (var index = 0; index < pausedCount && _pausedDownloads.TryDequeue(out var paused); index++)
+        {
+            if (paused.Cancellation.IsCancellationRequested) await FinishCancelledAsync(paused);
+            else _pausedDownloads.Enqueue(paused);
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
@@ -185,7 +208,22 @@ public sealed class DownloadCoordinator(
                 {
                     while (_queue.Reader.TryRead(out var pending))
                     {
-                        PauseQueuedDownload(pending);
+                        if (pending.Cancellation.IsCancellationRequested)
+                        {
+                            using var cleanup = maintenanceGate.EnterCancellationCleanup();
+                            await FinishCancelledAsync(pending);
+                        }
+                        else PauseQueuedDownload(pending);
+                    }
+                    var pausedCount = _pausedDownloads.Count;
+                    for (var index = 0; index < pausedCount && _pausedDownloads.TryDequeue(out var paused); index++)
+                    {
+                        if (paused.Cancellation.IsCancellationRequested)
+                        {
+                            using var cleanup = maintenanceGate.EnterCancellationCleanup();
+                            await FinishCancelledAsync(paused);
+                        }
+                        else _pausedDownloads.Enqueue(paused);
                     }
                     await maintenanceGate.WaitForAdmissionAsync(stoppingToken);
                     continue;
@@ -209,7 +247,9 @@ public sealed class DownloadCoordinator(
                     IDisposable cancellationCleanup;
                     try
                     {
-                        cancellationCleanup = maintenanceGate.EnterOperation("cancelled download cleanup");
+                        cancellationCleanup = maintenanceGate.IsDraining
+                            ? maintenanceGate.EnterCancellationCleanup()
+                            : maintenanceGate.EnterOperation("cancelled download cleanup");
                     }
                     catch (MaintenanceInProgressException)
                     {
@@ -579,9 +619,9 @@ public sealed class DownloadCoordinator(
         void ReportFinishing() => SetJob(movie, DownloadStatus.Finishing, received, received, null);
         var published = automaticallyManaged
             ? await storage.PublishAutomaticallyWithProgressAsync(movie, candidate, stagingPath, received,
-                ReportCopyProgress, ReportFinishing, cancellationToken)
+                ReportCopyProgress, ReportFinishing, CancellationToken.None)
             : await storage.PublishWithProgressAsync(movie, candidate, stagingPath, received,
-                ReportCopyProgress, ReportFinishing, cancellationToken);
+                ReportCopyProgress, ReportFinishing, CancellationToken.None);
         SetJob(movie, DownloadStatus.Completed, received, totalBytes ?? received, null);
         await eventLog.WriteAsync("Information", "download.published", "Download transferred and published to managed storage.", movie.ContentId, movie.Title);
         if (jellyfin is not null)

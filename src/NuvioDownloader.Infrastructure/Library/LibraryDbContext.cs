@@ -115,7 +115,6 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.ToTable("ApplicationSettings");
             entity.HasKey(row => row.Id);
             entity.Property(row => row.Id).ValueGeneratedNever();
-            entity.Property(row => row.UpdateFrequency).HasMaxLength(32).IsRequired();
             entity.Property(row => row.AutoManageSavedMovies).IsRequired();
             entity.Property(row => row.AutoManageEnabledAt).HasConversion(NullableUtcTicksConverter);
             entity.Property(row => row.AutoManageProfileGeneration).HasMaxLength(128);
@@ -329,8 +328,6 @@ internal sealed class ApplicationSettingsRow
 {
     public int Id { get; set; } = 1;
     public int SchemaVersion { get; set; } = 1;
-    public bool AutomaticUpdatesEnabled { get; set; }
-    public string UpdateFrequency { get; set; } = "FifteenMinutes";
     public bool AutoManageSavedMovies { get; set; }
     public DateTimeOffset? AutoManageEnabledAt { get; set; }
     public string? AutoManageProfileGeneration { get; set; }

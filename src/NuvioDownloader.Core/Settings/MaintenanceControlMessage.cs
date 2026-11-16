@@ -4,7 +4,8 @@ public sealed record MaintenanceRequestMessage(
     int SchemaVersion,
     string RequestId,
     string Operation,
-    DateTimeOffset ExpiresAt);
+    DateTimeOffset ExpiresAt,
+    bool CancelQueuedWork = false);
 
 public sealed record MaintenanceAcknowledgment(
     int SchemaVersion,

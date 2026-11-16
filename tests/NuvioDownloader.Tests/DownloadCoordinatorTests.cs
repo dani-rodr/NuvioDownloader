@@ -225,6 +225,36 @@ public sealed class DownloadCoordinatorTests
     }
 
     [Fact]
+    public async Task MaintenanceCancellation_RemovesQueuedDownloadInsteadOfResumingIt()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var stateRoot = Path.Combine(root, "state");
+            Directory.CreateDirectory(stateRoot);
+            await File.WriteAllTextAsync(Path.Combine(stateRoot, "download-queue.json"),
+                "{\"schemaVersion\":1,\"jobs\":[{\"id\":\"row\",\"contentId\":\"tt1234567\",\"title\":\"Test Movie\",\"releaseInfo\":\"2026\",\"addedAt\":\"2026-11-14T00:00:00+00:00\",\"stagingFileName\":null,\"bytesReceived\":0,\"cancelled\":false}]}");
+            var gate = new MaintenanceGate(startClosed: true);
+            var coordinator = CreateCoordinator(new FakeStorage(root),
+                new StubHandler(_ => throw new InvalidOperationException("A maintenance-cancelled download must not start")), 4, gate: gate);
+
+            await coordinator.StartAsync(CancellationToken.None);
+            await coordinator.WaitForRecoveryAsync();
+            await coordinator.CancelForMaintenanceAsync(CancellationToken.None);
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await gate.WaitForIdleAsync(timeout.Token);
+            Assert.Equal(DownloadStatus.Cancelled, Assert.Single(coordinator.GetJobs()).Status);
+            Assert.Equal(0, PersistedJobCount(Path.Combine(stateRoot, "download-queue.json")));
+            await coordinator.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Startup_ImportsQueueOnceAndRemovesLegacyProjection()
     {
         var root = CreateTestRoot();
