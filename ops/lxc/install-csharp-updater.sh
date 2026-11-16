@@ -103,6 +103,7 @@ mv -f -- "$STAGED" "$DEST"
 install -o root -g root -m 0644 -- "$UPDATE_SERVICE" /etc/systemd/system/.nuvio-downloader-update.service.stage
 install -o root -g root -m 0644 -- "$UPDATE_PATH" /etc/systemd/system/.nuvio-downloader-update.path
 mv -f /etc/systemd/system/.nuvio-downloader-update.service.stage /etc/systemd/system/nuvio-downloader-update.service
+mv -f /etc/systemd/system/.nuvio-downloader-update.path /etc/systemd/system/nuvio-downloader-update.path
 
 if [ -e "$OLD_PYTHON_UPDATER" ]; then rm -- "$OLD_PYTHON_UPDATER"; fi
 rm -f -- "$ROOT/control/update-helper-state.json"
