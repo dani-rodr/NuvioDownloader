@@ -134,6 +134,10 @@ public sealed class AutoManageSavedMoviesWorker(
             {
                 await storage.DeleteManagedMovieAsync(contentId, cancellationToken);
                 deletedAny = true;
+                var jellyfinMatches = await jellyfin.GetMoviesAsync(cancellationToken);
+                var jellyfinMatch = jellyfinMatches.Where(item => item.ContentId.Equals(contentId, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+                if (jellyfinMatch.Length == 1)
+                    await jellyfin.MarkLocallyDeletedAsync(jellyfinMatch[0].JellyfinItemId, cancellationToken);
                 await WriteEventSafelyAsync("Information", "auto-manage.unsaved-deleted", "App-managed movie removed after two successful Nuvio checks confirmed it was unsaved.", contentId, cancellationToken: cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -147,7 +151,7 @@ public sealed class AutoManageSavedMoviesWorker(
         {
             try
             {
-                var result = await jellyfin.SyncAsync(cancellationToken);
+                var result = await jellyfin.ScanAndSyncAsync(cancellationToken);
                 if (!result.Succeeded)
                     await WriteEventSafelyAsync("Warning", "auto-manage.jellyfin-refresh-pending", "Local movie deletion succeeded, but Jellyfin refresh is pending.", cancellationToken: cancellationToken);
             }

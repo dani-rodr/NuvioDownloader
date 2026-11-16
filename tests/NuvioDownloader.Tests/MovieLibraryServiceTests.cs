@@ -133,6 +133,30 @@ public sealed class MovieLibraryServiceTests
     }
 
     [Fact]
+    public void CombineLibraryMovies_HidesConfirmedMissingUnsavedJellyfinOnlyItem()
+    {
+        var jellyfin = new JellyfinMovie("tt-stale", "item-stale", "Stale movie", "2020",
+            DateTimeOffset.UtcNow, null, null, DateTimeOffset.UtcNow, "Stale movie.mkv");
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { jellyfin.JellyfinItemId };
+
+        var result = MovieLibraryService.CombineLibraryMovies([], [], [jellyfin], "/media",
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase), known);
+
+        Assert.Empty(result);
+    }
+
+    [Fact]
+    public void CombineLibraryMovies_KeepsJellyfinOnlyItemWhenAvailabilityIsUnknown()
+    {
+        var jellyfin = new JellyfinMovie("tt-unknown", "item-unknown", "Unknown movie", "2020",
+            DateTimeOffset.UtcNow, null, null, DateTimeOffset.UtcNow, "Unknown movie.mkv");
+
+        var result = MovieLibraryService.CombineLibraryMovies([], [], [jellyfin], "/media");
+
+        Assert.Single(result);
+    }
+
+    [Fact]
     public void CombineLibraryMovies_LeavesAmbiguousJellyfinPathUnmatched()
     {
         var managed = new ManagedMovieFile("tt-managed", "Local movie", "Local movie.mkv",

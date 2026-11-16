@@ -93,7 +93,10 @@ public sealed class MovieLibraryService(ILibrarySnapshotStore snapshots, IManage
                 local?.JellyfinItemId ?? matchedLocal?.JellyfinItemId, availabilityKnown);
         }).ToArray();
         var savedIds = saved.Select(item => item.Movie.ContentId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var jellyfinOnly = jellyfinMovies.Where(movie => !movie.IsLocallyDeleted && !savedIds.Contains(movie.ContentId)).Select(movie =>
+        var jellyfinOnly = jellyfinMovies.Where(movie => !movie.IsLocallyDeleted && !savedIds.Contains(movie.ContentId)
+            && !(knownJellyfinItems?.Contains(movie.JellyfinItemId) == true
+                && presentJellyfinItems?.Contains(movie.JellyfinItemId) != true
+                && !managed.Any(file => file.ContentId.Equals(movie.ContentId, StringComparison.OrdinalIgnoreCase)))).Select(movie =>
             new MovieLibraryItem(new SavedMovie(movie.JellyfinItemId, movie.ContentId, movie.Title, movie.ReleaseInfo,
                 movie.AddedAt, null, movie.Description), null, false, true,
                 presentJellyfinItems?.Contains(movie.JellyfinItemId) == true, movie.JellyfinItemId,

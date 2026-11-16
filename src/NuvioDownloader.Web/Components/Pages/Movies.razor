@@ -119,12 +119,24 @@
                 <span>@FormatBytes(Projection.FittingMovieBytes) estimated for movies that fit · @FormatBytes(Projection.KnownMovieBytes) estimated across all remaining movies with known sizes.</span>
             </div>
             <div class="progress storage-progress" role="img" aria-label="Storage plan: @FormatBytes(Projection.UsedBytes) currently used, @FormatBytes(Projection.ActiveDownloadBytes) for active downloads, and @FormatBytes(Projection.FittingMovieBytes) for @Projection.FitMovieCount saved movies estimated to fit">
-                <div class="progress-bar storage-segment-used" style="width: @Projection.UsedPercent%" aria-hidden="true"></div>
-                <div class="progress-bar storage-segment-active" style="width: @Projection.ActiveDownloadPercent%" aria-hidden="true"></div>
-                <div class="progress-bar storage-segment-fit" style="width: @Projection.FittingMoviesPercent%" aria-hidden="true"></div>
+                @foreach (var movie in ManagedStorageMovies)
+                {
+                    var percent = StoragePercent(movie.ManagedFile!.SizeBytes);
+                    if (percent > 0)
+                    {
+                        <div class="progress-bar storage-movie-segment" style="width: @percent%; --movie-storage-color: @MovieStorageColor(movie.Movie.ContentId)" title="@movie.Movie.Title · @FormatBytes(movie.ManagedFile.SizeBytes)" aria-hidden="true"></div>
+                    }
+                }
+                @if (OtherUsedPercent > 0) { <div class="progress-bar storage-segment-used" style="width: @OtherUsedPercent%" title="Other used space · @FormatBytes(OtherUsedBytes)" aria-hidden="true"></div> }
+                @if (Projection.ActiveDownloadPercent > 0) { <div class="progress-bar storage-segment-active" style="width: @Projection.ActiveDownloadPercent%" title="Queued &amp; downloading · @FormatBytes(Projection.ActiveDownloadBytes)" aria-hidden="true"></div> }
+                @if (Projection.FittingMoviesPercent > 0) { <div class="progress-bar storage-segment-fit" style="width: @Projection.FittingMoviesPercent%" title="Potential downloads · @FormatBytes(Projection.FittingMovieBytes)" aria-hidden="true"></div> }
             </div>
             <div class="projection-legend" aria-label="Storage graph legend">
-                <span><i class="projection-dot dot-used"></i>Used: @FormatBytes(Projection.UsedBytes)</span>
+                @foreach (var movie in ManagedStorageMovies)
+                {
+                    <span title="@movie.Movie.Title · @FormatBytes(movie.ManagedFile!.SizeBytes)"><i class="projection-dot storage-movie-dot" style="--movie-storage-color: @MovieStorageColor(movie.Movie.ContentId)"></i>@movie.Movie.Title: @FormatBytes(movie.ManagedFile.SizeBytes)</span>
+                }
+                @if (OtherUsedBytes > 0) { <span><i class="projection-dot dot-used"></i>Other used: @FormatBytes(OtherUsedBytes)</span> }
                 <span><i class="projection-dot dot-active"></i>Queued &amp; downloading: @FormatBytes(Projection.ActiveDownloadBytes)</span>
                 <span><i class="projection-dot dot-fit"></i>Potential downloads: @FormatBytes(Projection.FittingMovieBytes)</span>
                 <span><i class="projection-dot dot-free"></i>Free: @FormatBytes(Math.Max(0, _storage.TotalBytes - Projection.UsedBytes - Projection.ActiveDownloadBytes - Projection.FittingMovieBytes))</span>
@@ -439,6 +451,20 @@
         ? StorageProjectionCalculator.Calculate(0, 0, [], [], 0, stagingSharesMediaFilesystem: true)
         : StorageProjectionCalculator.Calculate(_storage.TotalBytes, _storage.AvailableBytes,
             ActiveDownloadDemand(), SavedMovieDemand(), MediaOptions.Value.MinimumFreeSpaceBytes, _storage.StagingSharesMediaFilesystem);
+    private IReadOnlyList<MovieLibraryItem> ManagedStorageMovies => _movies
+        .Where(item => item.ManagedFile is { IsPresent: true, SizeBytes: > 0 })
+        .OrderBy(item => item.Movie.Title, StringComparer.OrdinalIgnoreCase).ToArray();
+    private long ManagedStorageBytes => ManagedStorageMovies.Sum(item => item.ManagedFile!.SizeBytes);
+    private long OtherUsedBytes => Math.Max(0, Projection.UsedBytes - ManagedStorageBytes);
+    private double StoragePercent(long bytes) => _storage is { TotalBytes: > 0 } ? Math.Min(100, bytes * 100d / _storage.TotalBytes) : 0;
+    private double OtherUsedPercent => StoragePercent(OtherUsedBytes);
+    private static string MovieStorageColor(string contentId)
+    {
+        var colors = new[] { "#4e9fbd", "#a879d8", "#d88757", "#55a878", "#d05f83", "#b69a3d", "#6b82d4", "#4eaaa3", "#ca7254", "#8c9a52" };
+        var hash = 17;
+        foreach (var character in contentId) hash = unchecked(hash * 31 + char.ToLowerInvariant(character));
+        return colors[(int)((uint)hash % (uint)colors.Length)];
+    }
     private (int Completed, int Total)? InitialEstimateProgress
     {
         get
