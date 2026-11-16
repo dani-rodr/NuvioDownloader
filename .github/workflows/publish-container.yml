@@ -77,6 +77,16 @@ jobs:
       - name: Check updater installer shell syntax
         run: sh -n ops/lxc/install-csharp-updater.sh ops/lxc/provision-ghcr-read-credential.sh
 
+      - name: Validate semantic release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          bash scripts/validate-release-tag.sh "$RELEASE_TAG"
+          bash scripts/validate-release-tag.sh v1.2.3
+          if bash scripts/validate-release-tag.sh v01.2.3; then exit 1; fi
+          if bash scripts/validate-release-tag.sh v1.2; then exit 1; fi
+
   publish:
     if: github.event_name != 'pull_request' && (github.event_name != 'push' || needs.image-changes.outputs.image == 'true')
     needs: [test, image-changes]
@@ -107,9 +117,10 @@ jobs:
             type=sha,prefix=sha-,format=long
             type=ref,event=branch
             type=ref,event=tag
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
           labels: |
             org.opencontainers.image.source=https://github.com/dani-rodr/NuvioDownloader
+            org.opencontainers.image.version=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'development' }}
 
       - name: Build and publish image
         uses: docker/build-push-action@v6

@@ -184,6 +184,7 @@
     <section class="settings-card">
         <div class="settings-content">
             <h2 class="h5">Application updates</h2>
+            <p class="small muted">Stable releases use Git tags in <code>vMAJOR.MINOR.PATCH</code> format.</p>
             <div class="d-flex gap-2 flex-wrap">
                 <button class="btn btn-outline-primary" @onclick="CheckLatestAsync" disabled="@(!_status.HelperAvailable || _checking)">@(_checking ? "Checking…" : "Check latest")</button>
                 @if (_status.Status == "UpdateAvailable" && _status.AvailableDigest is not null)
@@ -191,8 +192,8 @@
                     <button class="btn btn-warning" @onclick="RequestUpdateNowAsync" disabled="@(!_status.HelperAvailable || _checking || !IsSecureAdminSession())">Update now</button>
                 }
             </div>
-            @if (_status.RunningVersion is not null) { <p class="small mt-3 mb-1"><strong>Running:</strong> @_status.RunningVersion</p> }
-            @if (_status.LatestVersion is not null) { <p class="small mb-1"><strong>Latest available:</strong> @_status.LatestVersion</p> }
+            @if (_status.RunningVersion is not null) { <p class="small mt-3 mb-1"><strong>Installed version:</strong> @_status.RunningVersion</p> }
+            @if (_status.LatestVersion is not null) { <p class="small mb-1"><strong>Latest release:</strong> @_status.LatestVersion</p> }
             <p class="small mt-3 mb-1"><strong>Updater:</strong> @_status.Message</p>
             @if (_status.LastCheckAt is not null)
             {

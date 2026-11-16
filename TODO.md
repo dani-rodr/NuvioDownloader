@@ -50,6 +50,7 @@
 - [x] Deploy Release B at `sha256:467d98f7102306e84e4445f97276dafabc3bae1db6311306cfdc86228607cc43` after fresh maintenance-window confirmation; verify fresh idle/release acknowledgments, readiness, control mounts, helper availability, automatic-updates-on, and restore the enabled timer.
 - [x] Deploy initial source-size scanning from `fe505d3b2139d5cfa76d318137555a41fb49af15`; verify previous-revision migration compatibility, CI, restricted online backup/restore, readiness, schema marker, scan outcomes, fresh idle acknowledgment, and updater-timer restoration.
 - [x] Refresh the Movies, Settings, Logs, sign-in, and sign-out UI with a consistent dark-only design; add selectable movies, safe existing-operation bulk actions, and a newest-first saved-movie fit estimate for storage.
+- [x] Sort managed movie segments largest-to-smallest in the storage bar and replace the square-icon legend with rich, keyboard-focusable segment details. Add SemVer Git release tags, publish `latest` only from validated `vMAJOR.MINOR.PATCH` releases, and show installed/latest versions in Settings.
 
 ## SQLite library cache and history
 

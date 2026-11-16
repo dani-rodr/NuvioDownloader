@@ -118,28 +118,26 @@
                 }
                 <span>@FormatBytes(Projection.FittingMovieBytes) estimated for movies that fit · @FormatBytes(Projection.KnownMovieBytes) estimated across all remaining movies with known sizes.</span>
             </div>
-            <div class="progress storage-progress" role="img" aria-label="Storage plan: @FormatBytes(Projection.UsedBytes) currently used, @FormatBytes(Projection.ActiveDownloadBytes) for active downloads, and @FormatBytes(Projection.FittingMovieBytes) for @Projection.FitMovieCount saved movies estimated to fit">
+            <div class="progress storage-progress" role="group" aria-label="Storage plan. Focus or hover a bar segment for details: @FormatBytes(Projection.UsedBytes) used, @FormatBytes(Projection.ActiveDownloadBytes) active downloads, @FormatBytes(Projection.FittingMovieBytes) potential downloads, and @FormatBytes(FreeStorageBytes) free">
                 @foreach (var movie in ManagedStorageMovies)
                 {
                     var percent = StoragePercent(movie.ManagedFile!.SizeBytes);
                     if (percent > 0)
                     {
-                        <div class="progress-bar storage-movie-segment" style="width: @percent%; --movie-storage-color: @MovieStorageColor(movie.Movie.ContentId)" title="@movie.Movie.Title · @FormatBytes(movie.ManagedFile.SizeBytes)" aria-hidden="true"></div>
+                        <div class="progress-bar storage-movie-segment storage-tooltip-target" style="width: @percent%; --movie-storage-color: @MovieStorageColor(movie.Movie.ContentId)" tabindex="0" role="img" aria-label="@movie.Movie.Title, @FormatBytes(movie.ManagedFile.SizeBytes), @StoragePercentLabel(movie.ManagedFile.SizeBytes) of capacity">
+                            <span class="storage-rich-tooltip" aria-hidden="true">
+                                <strong>@movie.Movie.Title</strong>
+                                @if (!string.IsNullOrWhiteSpace(movie.Movie.ReleaseInfo)) { <span>@movie.Movie.ReleaseInfo</span> }
+                                <span>File size · @FormatBytes(movie.ManagedFile.SizeBytes)</span>
+                                <span>@StoragePercentLabel(movie.ManagedFile.SizeBytes) of capacity</span>
+                            </span>
+                        </div>
                     }
                 }
-                @if (OtherUsedPercent > 0) { <div class="progress-bar storage-segment-used" style="width: @OtherUsedPercent%" title="Other used space · @FormatBytes(OtherUsedBytes)" aria-hidden="true"></div> }
-                @if (Projection.ActiveDownloadPercent > 0) { <div class="progress-bar storage-segment-active" style="width: @Projection.ActiveDownloadPercent%" title="Queued &amp; downloading · @FormatBytes(Projection.ActiveDownloadBytes)" aria-hidden="true"></div> }
-                @if (Projection.FittingMoviesPercent > 0) { <div class="progress-bar storage-segment-fit" style="width: @Projection.FittingMoviesPercent%" title="Potential downloads · @FormatBytes(Projection.FittingMovieBytes)" aria-hidden="true"></div> }
-            </div>
-            <div class="projection-legend" aria-label="Storage graph legend">
-                @foreach (var movie in ManagedStorageMovies)
-                {
-                    <span title="@movie.Movie.Title · @FormatBytes(movie.ManagedFile!.SizeBytes)"><i class="projection-dot storage-movie-dot" style="--movie-storage-color: @MovieStorageColor(movie.Movie.ContentId)"></i>@movie.Movie.Title: @FormatBytes(movie.ManagedFile.SizeBytes)</span>
-                }
-                @if (OtherUsedBytes > 0) { <span><i class="projection-dot dot-used"></i>Other used: @FormatBytes(OtherUsedBytes)</span> }
-                <span><i class="projection-dot dot-active"></i>Queued &amp; downloading: @FormatBytes(Projection.ActiveDownloadBytes)</span>
-                <span><i class="projection-dot dot-fit"></i>Potential downloads: @FormatBytes(Projection.FittingMovieBytes)</span>
-                <span><i class="projection-dot dot-free"></i>Free: @FormatBytes(Math.Max(0, _storage.TotalBytes - Projection.UsedBytes - Projection.ActiveDownloadBytes - Projection.FittingMovieBytes))</span>
+                @if (OtherUsedPercent > 0) { <div class="progress-bar storage-segment-used storage-tooltip-target" style="width: @OtherUsedPercent%" tabindex="0" role="img" aria-label="Other used space, @FormatBytes(OtherUsedBytes), @StoragePercentLabel(OtherUsedBytes) of capacity"><span class="storage-rich-tooltip" aria-hidden="true"><strong>Other used space</strong><span>@FormatBytes(OtherUsedBytes)</span><span>@StoragePercentLabel(OtherUsedBytes) of capacity</span></span></div> }
+                @if (Projection.ActiveDownloadPercent > 0) { <div class="progress-bar storage-segment-active storage-tooltip-target" style="width: @Projection.ActiveDownloadPercent%" tabindex="0" role="img" aria-label="Queued and downloading, @FormatBytes(Projection.ActiveDownloadBytes), @StoragePercentLabel(Projection.ActiveDownloadBytes) of capacity"><span class="storage-rich-tooltip" aria-hidden="true"><strong>Queued &amp; downloading</strong><span>@FormatBytes(Projection.ActiveDownloadBytes)</span><span>@StoragePercentLabel(Projection.ActiveDownloadBytes) of capacity</span></span></div> }
+                @if (Projection.FittingMoviesPercent > 0) { <div class="progress-bar storage-segment-fit storage-tooltip-target" style="width: @Projection.FittingMoviesPercent%" tabindex="0" role="img" aria-label="Potential downloads, @FormatBytes(Projection.FittingMovieBytes), @StoragePercentLabel(Projection.FittingMovieBytes) of capacity"><span class="storage-rich-tooltip" aria-hidden="true"><strong>Potential downloads</strong><span>@FormatBytes(Projection.FittingMovieBytes)</span><span>@Projection.FitMovieCount saved movies estimated to fit</span><span>@StoragePercentLabel(Projection.FittingMovieBytes) of capacity</span></span></div> }
+                @if (FreeStoragePercent > 0) { <div class="progress-bar storage-segment-free storage-tooltip-target" style="width: @FreeStoragePercent%" tabindex="0" role="img" aria-label="Free space, @FormatBytes(FreeStorageBytes), @StoragePercentLabel(FreeStorageBytes) of capacity"><span class="storage-rich-tooltip" aria-hidden="true"><strong>Free space</strong><span>@FormatBytes(FreeStorageBytes)</span><span>@StoragePercentLabel(FreeStorageBytes) of capacity</span></span></div> }
             </div>
             @if (Projection.UnfitKnownMovieCount > 0)
             {
@@ -453,10 +451,14 @@
             ActiveDownloadDemand(), SavedMovieDemand(), MediaOptions.Value.MinimumFreeSpaceBytes, _storage.StagingSharesMediaFilesystem);
     private IReadOnlyList<MovieLibraryItem> ManagedStorageMovies => _movies
         .Where(item => item.ManagedFile is { IsPresent: true, SizeBytes: > 0 })
-        .OrderBy(item => item.Movie.Title, StringComparer.OrdinalIgnoreCase).ToArray();
+        .OrderByDescending(item => item.ManagedFile!.SizeBytes)
+        .ThenBy(item => item.Movie.Title, StringComparer.OrdinalIgnoreCase).ToArray();
     private long ManagedStorageBytes => ManagedStorageMovies.Sum(item => item.ManagedFile!.SizeBytes);
     private long OtherUsedBytes => Math.Max(0, Projection.UsedBytes - ManagedStorageBytes);
     private double StoragePercent(long bytes) => _storage is { TotalBytes: > 0 } ? Math.Min(100, bytes * 100d / _storage.TotalBytes) : 0;
+    private long FreeStorageBytes => _storage is null ? 0 : Math.Max(0, _storage.TotalBytes - Projection.UsedBytes - Projection.ActiveDownloadBytes - Projection.FittingMovieBytes);
+    private double FreeStoragePercent => StoragePercent(FreeStorageBytes);
+    private string StoragePercentLabel(long bytes) => $"{StoragePercent(bytes):0.0}%";
     private double OtherUsedPercent => StoragePercent(OtherUsedBytes);
     private static string MovieStorageColor(string contentId)
     {
