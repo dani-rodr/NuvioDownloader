@@ -184,7 +184,6 @@
     <section class="settings-card">
         <div class="settings-content">
             <h2 class="h5">Application updates</h2>
-            <p class="small muted">Stable releases use Git tags in <code>vMAJOR.MINOR.PATCH</code> format.</p>
             <div class="d-flex gap-2 flex-wrap">
                 <button class="btn btn-outline-primary" @onclick="CheckLatestAsync" disabled="@(!_status.HelperAvailable || _checking)">@(_checking ? "Checking…" : "Check latest")</button>
                 @if (_status.Status == "UpdateAvailable" && _status.AvailableDigest is not null)

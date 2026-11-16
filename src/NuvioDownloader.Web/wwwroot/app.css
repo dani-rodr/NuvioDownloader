@@ -53,7 +53,7 @@ h1, h2, h3, p { color: inherit; }
 .storage-segment-active, .dot-active { background: #f0a534 !important; }
 .storage-segment-fit, .dot-fit { background: #22b8a7 !important; }
 .storage-segment-free { background: #26313d !important; border-right: 0 !important; }
-.storage-tooltip-target { cursor: help; position: relative; }
+.storage-tooltip-target { cursor: help; overflow: visible !important; position: relative; }
 .storage-tooltip-target:hover, .storage-tooltip-target:focus { z-index: 3; }
 .storage-tooltip-target:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .storage-rich-tooltip { background: #202731; border: 1px solid #475363; border-radius: .55rem; box-shadow: 0 .5rem 1.5rem #0009; color: var(--text); display: grid; font-size: .78rem; font-weight: 400; gap: .2rem; left: 0; line-height: 1.35; max-width: min(18rem, 80vw); min-width: 10rem; opacity: 0; padding: .65rem .75rem; pointer-events: none; position: absolute; top: calc(100% + .55rem); transform: translateY(-.2rem); transition: opacity .12s ease, transform .12s ease, visibility .12s; visibility: hidden; white-space: normal; width: max-content; z-index: 10; }
