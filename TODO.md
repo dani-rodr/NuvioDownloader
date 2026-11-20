@@ -28,6 +28,7 @@
 
 - [x] Keep administrator login credentials env-only; Nuvio/AIOStreams credential settings use the restricted write-only helper path. Home Assistant integration remains out of scope.
 - [x] Add bounded redacted structured application events and Logs view.
+- [x] Render application events in a terminal-style viewer with severity filtering, follow-tail polling, copy-visible, and confirmation-gated database-only clear via authenticated antiforgery-protected `DELETE /api/v1/logs`.
 - [x] Record source-search outcomes, sync attempt stage/safe error/attempt ID, and make log reads fail visibly; manual Nuvio sync retries can start a fresh attempt after failure, with a 10-minute deadline covering fetch and snapshot persistence.
 - [x] Add a confirmation-gated Settings restart through the restricted updater channel; wait for the normal maintenance drain, safely cancel queued/active downloads, defer while busy, and require readiness plus a fresh idle acknowledgment. Restart capability is advertised only by the updated updater.
 - [ ] Publish and verify the protocol-2 updater artifact, install it only through the approved verified updater procedure, and coordinate an approved app/helper rollout before enabling Settings restart in production.
@@ -58,7 +59,7 @@
 ## SQLite library cache and history
 
 - [x] Persist the selected Nuvio profile index in SQLite, use it for each runtime library fetch, rotate the opaque library scope on change, and immediately refresh without editing `.env` or restarting.
-- [x] Add a Settings Nuvio profile selector that lists safe profile names/indices and applies the selected index through the restricted helper; invalidate the previous profile generation and link to the selector from the library profile error.
+- [x] Add a Settings Nuvio profile selector that lists safe profile names/indices and applies the selected index from SQLite; invalidate the previous profile generation and link to the selector from the library profile error.
 - [x] Add versioned SQLite schema for scoped library snapshots, check runs, changes, safe size summaries, and cache preferences; reject unsupported newer DB schemas.
 - [x] Render cached Nuvio movies and locally managed movies without a remote request on page navigation; keep removed local files accessible.
 - [x] Enforce saved membership from the current complete local snapshot at queue admission and serialize admission against snapshot commits; recovery of already persisted user-requested jobs remains separate.

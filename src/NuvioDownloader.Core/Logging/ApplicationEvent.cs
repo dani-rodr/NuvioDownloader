@@ -25,6 +25,9 @@ public interface IApplicationEventLog
         int count = 200,
         CancellationToken cancellationToken = default);
 
+    Task<int> ClearAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Clearing application events is not supported by this event log implementation.");
+
     async Task<IReadOnlyList<ApplicationEvent>> ReadAfterAsync(long afterId, int count = 200, CancellationToken cancellationToken = default) =>
         (await ReadRecentAsync(count, cancellationToken)).Where(item => item.Id > afterId).ToArray();
 }

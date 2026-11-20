@@ -20,4 +20,11 @@ public sealed class LogsController(IApplicationEventLog eventLog) : ControllerBa
         var cursor = events.Length == 0 ? afterId ?? 0 : events.Max(item => item.Id);
         return Ok(new { items = filtered, nextAfterId = cursor, hasMore });
     }
+
+    [HttpDelete]
+    public async Task<IActionResult> Clear(CancellationToken ct)
+    {
+        var deleted = await eventLog.ClearAsync(ct);
+        return Ok(new { status = "Cleared", deletedCount = deleted });
+    }
 }

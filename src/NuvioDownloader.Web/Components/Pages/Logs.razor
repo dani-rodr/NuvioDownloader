@@ -2,94 +2,145 @@
 @rendermode InteractiveServer
 @attribute [Microsoft.AspNetCore.Authorization.Authorize(Roles = "Administrator")]
 @inject NuvioDownloader.Core.Logging.IApplicationEventLog EventLog
+@inject Microsoft.JSInterop.IJSRuntime JavaScript
+@inject NavigationManager Navigation
 @implements IAsyncDisposable
 
 <PageTitle>Logs</PageTitle>
 
-<section class="movies-page">
+<section class="movies-page logs-page">
     <header class="page-heading">
         <div>
             <p class="eyebrow">APPLICATION ACTIVITY</p>
             <h1>Logs</h1>
-            <p class="muted">Recent safe application events, newest first. Credentials, request URLs, and response content are not shown.</p>
+            <p class="muted">Recent redacted application events. Secrets, request URLs, and response bodies are not shown.</p>
         </div>
-        <button class="btn btn-outline-primary" @onclick="RefreshAsync" disabled="@_loading">
-            @(_loading ? "Refreshing…" : "Refresh")
-        </button>
+        <div class="logs-actions">
+            <button class="btn btn-outline-primary" @onclick="CopyVisibleAsync" disabled="@(_loading || FilteredEvents.Count == 0)">Copy visible</button>
+            <button class="btn btn-outline-primary" @onclick="RefreshAsync" disabled="@_loading">@(_loading ? "Refreshing…" : "Refresh")</button>
+            <button class="btn btn-outline-danger" @onclick="ClearAsync" disabled="@(_clearing || _loading || !IsSecureSession())">@(_clearing ? "Clearing…" : "Clear logs")</button>
+        </div>
     </header>
 
-    <div class="mb-3" style="max-width:16rem">
-        <label class="form-label" for="severity-filter">Severity</label>
-        <select id="severity-filter" class="form-select" style="max-width: 16rem" @bind="_severity">
-            <option value="All">All levels</option>
-            <option value="Error">Errors</option>
-            <option value="Warning">Warnings</option>
-            <option value="Information">Information</option>
-        </select>
+    <div class="logs-toolbar">
+        <div>
+            <label class="form-label mb-1" for="severity-filter">Severity</label>
+            <select id="severity-filter" class="form-select" @bind="_severity" @bind:after="OnFilterChangedAsync">
+                <option value="All">All levels</option>
+                <option value="Error">Errors</option>
+                <option value="Warning">Warnings</option>
+                <option value="Information">Information</option>
+            </select>
+        </div>
+        <button class="btn btn-sm @(_followTail ? "btn-success" : "btn-outline-secondary")" @onclick="ToggleFollowTailAsync" aria-pressed="@_followTail">
+            @(_followTail ? "Following tail" : "Follow tail")
+        </button>
+        <span class="logs-count">@FilteredEvents.Count of @_events.Count entries · max 500 · refreshes every 3 seconds</span>
     </div>
 
     @if (_error)
     {
         <div class="alert alert-warning" role="status">Persistent application logs are currently unavailable.</div>
     }
-    else if (_events.Count == 0)
-    {
-        <div class="empty-state" role="status">No application events match this filter.</div>
-    }
-    else
-    {
-        <div class="log-list log-viewer" role="log" aria-live="polite" aria-label="Recent application events">
-            @foreach (var entry in FilteredEvents)
+
+    <div class="terminal-frame">
+        <div class="terminal-titlebar" aria-hidden="true">
+            <span class="terminal-lights"><i></i><i></i><i></i></span>
+            <span>application-events — recent</span>
+            <span class="terminal-live"><span></span> LIVE</span>
+        </div>
+        <div class="terminal-screen log-viewer" role="log" aria-live="polite" aria-label="Recent application events" @ref="_logViewer">
+            @if (FilteredEvents.Count == 0)
             {
-                <article class="log-entry">
-                    <div class="log-entry-meta">
-                        <span class="badge @SeverityClass(entry.Severity)">@entry.Severity</span>
-                        <time datetime="@entry.Timestamp.ToString("O")" data-local-time="@entry.Timestamp.ToString("O")" data-local-time-format="datetime">@entry.Timestamp.ToString("O")</time>
+                <div class="terminal-empty">No application events match this filter.</div>
+            }
+            else
+            {
+                @foreach (var entry in FilteredEvents)
+                {
+                    <div class="log-line">
+                        <time class="log-timestamp" datetime="@entry.Timestamp.ToString("O")" data-local-time="@entry.Timestamp.ToString("O")" data-local-time-format="datetime-precise">@entry.Timestamp.ToString("O")</time>
+                        <span class="log-level @SeverityClass(entry.Severity)">@SeverityShort(entry.Severity)</span>
+                        <code class="log-code">@entry.Code</code>
+                        <span class="log-message">@entry.Message</span>
                         @if (!string.IsNullOrWhiteSpace(entry.MovieTitle))
                         {
-                            <span>· @entry.MovieTitle</span>
+                            <span class="log-context">movie=@entry.MovieTitle</span>
                         }
-                        <code>@entry.Code</code>
+                        @if (!string.IsNullOrWhiteSpace(entry.CorrelationId))
+                        {
+                            <span class="log-context">id=@entry.CorrelationId</span>
+                        }
                     </div>
-                    <p class="mb-1">@entry.Message</p>
-                </article>
+                }
             }
         </div>
+    </div>
+
+    @if (_message is not null)
+    {
+        <p class="small mt-2" role="status">@_message</p>
     }
+    <p class="small muted mt-2 mb-0">Clear removes all retained application events from SQLite. It does not delete container/system logs or affect other app data.</p>
 </section>
 
 @code {
     private IReadOnlyList<NuvioDownloader.Core.Logging.ApplicationEvent> _events = [];
     private string _severity = "All";
     private bool _loading;
+    private bool _clearing;
     private bool _error;
+    private bool _followTail = true;
+    private bool _scrollAfterRender = true;
+    private bool _viewerRendered;
+    private string? _message;
+    private ElementReference _logViewer;
     private readonly CancellationTokenSource _lifetime = new();
 
-    private IEnumerable<NuvioDownloader.Core.Logging.ApplicationEvent> FilteredEvents =>
-        (_severity == "All" ? _events : _events.Where(entry => entry.Severity.Equals(_severity, StringComparison.OrdinalIgnoreCase))).Reverse();
+    private List<NuvioDownloader.Core.Logging.ApplicationEvent> FilteredEvents =>
+        (_severity == "All" ? _events : _events.Where(entry => entry.Severity.Equals(_severity, StringComparison.OrdinalIgnoreCase))).ToList();
 
     protected override async Task OnInitializedAsync()
     {
-        await RefreshAsync();
+        await LoadEventsAsync(polling: false);
         _ = PollAsync(_lifetime.Token);
     }
 
-    private async Task RefreshAsync()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        _loading = true;
-        _error = false;
+        _viewerRendered = true;
+        if (_scrollAfterRender && _followTail)
+        {
+            _scrollAfterRender = false;
+            await ScrollLogsToBottomAsync();
+        }
+    }
+
+    private Task RefreshAsync() => LoadEventsAsync(polling: false);
+
+    private async Task LoadEventsAsync(bool polling)
+    {
+        if (_clearing || _loading) return;
+        var wasAtTail = _followTail && (!_viewerRendered || await IsLogsNearBottomAsync());
+        if (_followTail && !wasAtTail) _followTail = false;
+        if (!polling) _loading = true;
         try
         {
-            _events = await EventLog.ReadRecentAsync(500);
+            _events = await EventLog.ReadRecentAsync(500, _lifetime.Token);
+            _error = false;
+            _scrollAfterRender = wasAtTail;
         }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             _error = true;
             _events = [];
+            _scrollAfterRender = false;
         }
         finally
         {
-            _loading = false;
+            if (!polling) _loading = false;
+            if (polling) await InvokeAsync(StateHasChanged);
         }
     }
 
@@ -99,10 +150,112 @@
         try
         {
             while (await timer.WaitForNextTickAsync(cancellationToken))
-                await InvokeAsync(RefreshAsync);
+                await InvokeAsync(() => LoadEventsAsync(polling: true));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
     }
+
+    private async Task CopyVisibleAsync()
+    {
+        var text = string.Join(Environment.NewLine, FilteredEvents.Select(FormatForCopy));
+        try
+        {
+            await JavaScript.InvokeVoidAsync("nuvioUi.copyLogs", text);
+            _message = $"Copied {FilteredEvents.Count} visible log entries.";
+        }
+        catch (Microsoft.JSInterop.JSException)
+        {
+            _message = "Could not access the clipboard. Check browser clipboard permissions and try again.";
+        }
+    }
+
+    private async Task ClearAsync()
+    {
+        if (!IsSecureSession() || _clearing) return;
+        bool confirmed;
+        try
+        {
+            confirmed = await JavaScript.InvokeAsync<bool>("confirm",
+                "Clear all retained application events from the database? This does not delete container/system logs or other app data.");
+        }
+        catch (Microsoft.JSInterop.JSException)
+        {
+            _message = "Could not open the confirmation dialog; no logs were cleared.";
+            return;
+        }
+        if (!confirmed) return;
+
+        _clearing = true;
+        _message = null;
+        try
+        {
+            var deleted = await EventLog.ClearAsync(_lifetime.Token);
+            _events = [];
+            _error = false;
+            _scrollAfterRender = false;
+            _message = $"Cleared {deleted} retained application event(s).";
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _message = "Could not clear persistent application logs. No other data was changed.";
+        }
+        finally
+        {
+            _clearing = false;
+        }
+    }
+
+    private async Task ToggleFollowTailAsync()
+    {
+        _followTail = !_followTail;
+        _scrollAfterRender = _followTail;
+        if (_followTail) await ScrollLogsToBottomAsync();
+    }
+
+    private async Task<bool> IsLogsNearBottomAsync()
+    {
+        try { return await JavaScript.InvokeAsync<bool>("nuvioUi.isLogsNearBottom", _logViewer); }
+        catch (Microsoft.JSInterop.JSException) { return true; }
+    }
+
+    private async Task ScrollLogsToBottomAsync()
+    {
+        try { await JavaScript.InvokeVoidAsync("nuvioUi.scrollLogsToBottom", _logViewer); }
+        catch (Microsoft.JSInterop.JSException) { }
+    }
+
+    private async Task OnFilterChangedAsync()
+    {
+        _scrollAfterRender = _followTail;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private bool IsSecureSession() => Navigation.Uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+    private static string FormatForCopy(NuvioDownloader.Core.Logging.ApplicationEvent entry)
+    {
+        var context = new List<string>();
+        if (!string.IsNullOrWhiteSpace(entry.MovieTitle)) context.Add($"movie={entry.MovieTitle}");
+        if (!string.IsNullOrWhiteSpace(entry.CorrelationId)) context.Add($"id={entry.CorrelationId}");
+        var suffix = context.Count == 0 ? string.Empty : " " + string.Join(" ", context);
+        return $"{entry.Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} {SeverityShort(entry.Severity),-3} {entry.Code} {entry.Message}{suffix}";
+    }
+
+    private static string SeverityShort(string severity) => severity.ToUpperInvariant() switch
+    {
+        "ERROR" => "ERR",
+        "WARNING" => "WRN",
+        "INFORMATION" or "INFO" => "INF",
+        _ => "LOG"
+    };
+
+    private static string SeverityClass(string severity) => severity.ToUpperInvariant() switch
+    {
+        "ERROR" => "log-level-error",
+        "WARNING" => "log-level-warning",
+        _ => "log-level-information"
+    };
 
     public ValueTask DisposeAsync()
     {
@@ -110,11 +263,4 @@
         _lifetime.Dispose();
         return ValueTask.CompletedTask;
     }
-
-    private static string SeverityClass(string severity) => severity.ToUpperInvariant() switch
-    {
-        "ERROR" => "severity-error",
-        "WARNING" => "severity-warning",
-        _ => "severity-information"
-    };
 }

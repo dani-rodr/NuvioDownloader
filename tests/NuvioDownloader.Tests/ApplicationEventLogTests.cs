@@ -80,6 +80,29 @@ public sealed class ApplicationEventLogTests
     }
 
     [Fact]
+    public async Task ClearAsync_RemovesRetainedEventsAndNewWritesRemainReadableWithIncreasingIds()
+    {
+        var root = CreateRoot();
+        using var loggerFactory = LoggerFactory.Create(_ => { });
+        try
+        {
+            var eventLog = new SqliteApplicationEventLog(root, loggerFactory.CreateLogger<SqliteApplicationEventLog>());
+            await eventLog.WriteAsync("Information", "test.before", "Before clear");
+            var before = Assert.Single(await eventLog.ReadRecentAsync());
+
+            Assert.Equal(1, await eventLog.ClearAsync());
+            Assert.Empty(await eventLog.ReadRecentAsync());
+
+            await eventLog.WriteAsync("Information", "test.after", "After clear");
+            var after = Assert.Single(await eventLog.ReadRecentAsync());
+            Assert.Equal("test.after", after.Code);
+            Assert.True(after.Id > before.Id);
+            Assert.Equal("test.after", Assert.Single(await eventLog.ReadAfterAsync(before.Id)).Code);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public async Task ReadRecentAsync_ImportsAllLegacyLogsOnceAndRemovesFiles()
     {
         var root = CreateRoot();

@@ -251,6 +251,12 @@ class WebAuthenticationSmokeTests(unittest.TestCase):
         self.assertEqual(400, app.request("PUT", "/api/v1/settings/library", {
             "X-Forwarded-Proto": "https", "Cookie": self.cookie_header(nav_logout_cookies), "Content-Type": "application/json",
         }, '{"checkIntervalMinutes":30}')[0])
+        self.assertEqual(400, app.request("DELETE", "/api/v1/logs", {
+            "X-Forwarded-Proto": "https", "Cookie": self.cookie_header(nav_logout_cookies),
+        })[0])
+        clear_status, _, clear_body = app.request("DELETE", "/api/v1/logs", mutation_headers)
+        self.assertEqual(200, clear_status, clear_body.decode("utf-8", errors="replace"))
+        self.assertEqual("Cleared", json.loads(clear_body)["status"])
         self.assertIsNotNone(nav_logout_form)
         status, logout_response, _ = app.request(
             "POST", "/admin/logout",
