@@ -27,15 +27,17 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         var availableDigest = await ReadAvailableDigestAsync(cancellationToken);
         if (!string.Equals(availableDigest, request.TargetDigest, StringComparison.Ordinal))
             throw new UpdaterOperationException("TargetDigestNotAvailable");
-        var latestDigest = await PullAndReadLatestDigestAsync(cancellationToken);
+        var previousImageId = await DockerAsync(["inspect", "--format", "{{.Image}}", "nuvio-downloader"], cancellationToken);
+        previousImageId = previousImageId.Trim();
+        var latestDigest = await ReadLatestPlatformDigestAsync(previousImageId, cancellationToken);
         if (!string.Equals(latestDigest, request.TargetDigest, StringComparison.Ordinal))
         {
             await WriteStatusAsync(request.RequestId, "UpdateAvailable", "A newer verified image is available; check again before applying.", latestDigest, cancellationToken);
             throw new UpdaterOperationException("TargetDigestNotAvailable");
         }
 
-        var previousImageId = await DockerAsync(["inspect", "--format", "{{.Image}}", "nuvio-downloader"], cancellationToken);
-        var previousDigest = await ReadImageDigestAsync(previousImageId.Trim(), cancellationToken);
+        await PullTargetImageAsync(request.TargetDigest, cancellationToken);
+        var previousDigest = await ReadImageDigestAsync(previousImageId, cancellationToken);
         var previousTag = "latest@" + previousDigest;
         var newTag = "latest@" + request.TargetDigest;
         ValidateImageTag(previousTag);
@@ -376,7 +378,7 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         return status.AvailableDigest!;
     }
 
-    private async Task<string> PullAndReadLatestDigestAsync(CancellationToken cancellationToken)
+    private async Task<string> ReadLatestPlatformDigestAsync(string runningImageId, CancellationToken cancellationToken)
     {
         var tokenPath = Path.Combine(ControlDirectory, "ghcr-read-token");
         EnsureRegularFile(tokenPath, 4096);
@@ -389,17 +391,20 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         var login = await runner.RunAsync("docker", ["login", "ghcr.io", "--username", "dani-rodr", "--password-stdin"],
             token, TimeSpan.FromSeconds(30), cancellationToken);
         if (login.ExitCode != 0) throw new UpdaterOperationException("RegistryAuthenticationFailed");
-        var pull = await runner.RunAsync("docker", ["pull", Image + ":latest"], null, TimeSpan.FromSeconds(180), cancellationToken);
+        var platform = (await DockerAsync(["image", "inspect", runningImageId, "--format", "{{.Os}}/{{.Architecture}}"], cancellationToken)).Trim();
+        var parts = platform.Split('/', StringSplitOptions.TrimEntries);
+        if (parts.Length != 2) throw new UpdaterOperationException("ImageDigestUnavailable");
+        var manifest = await DockerAsync(["manifest", "inspect", "--verbose", Image + ":latest"], cancellationToken,
+            TimeSpan.FromSeconds(25));
+        return RegistryProbe.ParseManifestDigest(manifest, parts[0], parts[1]);
+    }
+
+    private async Task PullTargetImageAsync(string digest, CancellationToken cancellationToken)
+    {
+        var pull = await runner.RunAsync("docker", ["pull", Image + "@" + digest], null,
+            TimeSpan.FromSeconds(180), cancellationToken);
         if (pull.ExitCode != 0) throw new UpdaterOperationException("DockerOperationFailed");
-        var output = await DockerAsync(["image", "inspect", Image + ":latest", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"], cancellationToken);
-        var prefix = Image + "@sha256:";
-        foreach (var line in output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (line.StartsWith(prefix, StringComparison.Ordinal) && line.Length == prefix.Length + 64
-                && line.AsSpan(prefix.Length).IndexOfAnyExcept("0123456789abcdef") < 0)
-                return "sha256:" + line[prefix.Length..];
-        }
-        throw new UpdaterOperationException("ImageDigestUnavailable");
+        _ = await DockerAsync(["image", "inspect", Image + "@" + digest, "--format", "{{.Id}}"], cancellationToken);
     }
 
     private void ValidateStorageMarkers()
@@ -481,9 +486,10 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         if (result.ExitCode != 0) throw new UpdaterOperationException("DockerOperationFailed");
     }
 
-    private async Task<string> DockerAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    private async Task<string> DockerAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken,
+        TimeSpan? timeout = null)
     {
-        var result = await runner.RunAsync("docker", arguments, null, TimeSpan.FromSeconds(60), cancellationToken);
+        var result = await runner.RunAsync("docker", arguments, null, timeout ?? TimeSpan.FromSeconds(60), cancellationToken);
         if (result.ExitCode != 0) throw new UpdaterOperationException("DockerOperationFailed");
         return result.StandardOutput;
     }

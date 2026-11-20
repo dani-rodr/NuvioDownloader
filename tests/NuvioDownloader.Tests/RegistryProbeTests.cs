@@ -19,12 +19,13 @@ public sealed class RegistryProbeTests
         {
             var runner = new FakeRunner { Handler = args =>
             {
-                if (args[0] == "login" || args[0] == "pull") return new ProcessResult(0, "");
+                if (args[0] == "login") return new ProcessResult(0, "");
                 if (args.SequenceEqual(["inspect", "--format", "{{.Image}}", "nuvio-downloader"])) return new ProcessResult(0, "sha256:same");
                 if (args.SequenceEqual(["image", "inspect", "sha256:same", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"])
                     || args.SequenceEqual(["image", "inspect", "ghcr.io/dani-rodr/nuviodownloader:latest", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"]))
                     return new ProcessResult(0, $"ghcr.io/dani-rodr/nuviodownloader@sha256:{digest}");
-                if (args.SequenceEqual(["image", "inspect", "ghcr.io/dani-rodr/nuviodownloader:latest", "--format", "{{.Id}}"])) return new ProcessResult(0, "sha256:same");
+                if (args.SequenceEqual(["image", "inspect", "sha256:same", "--format", "{{.Os}}/{{.Architecture}}"])) return new ProcessResult(0, "linux/amd64");
+                if (args.SequenceEqual(["manifest", "inspect", "--verbose", "ghcr.io/dani-rodr/nuviodownloader:latest"])) return new ProcessResult(0, Manifest(digest));
                 if (args.SequenceEqual(["image", "inspect", "sha256:same", "--format", "{{json .Config.Labels}}"]))
                     return new ProcessResult(0, "{\"org.opencontainers.image.revision\":\"abcdef1234567890\"}");
                 throw new Xunit.Sdk.XunitException("Unexpected docker invocation.");
@@ -43,7 +44,7 @@ public sealed class RegistryProbeTests
     }
 
     [Fact]
-    public async Task UpdateNowProbe_PullsFixedImageAndWritesValidatedDigestWithoutApplyingIt()
+    public async Task UpdateNowProbe_ChecksManifestWithoutPullingImageAndWritesValidatedDigest()
     {
         var root = Path.Combine(Path.GetTempPath(), "nuvio-probe-" + Guid.NewGuid().ToString("N"));
         var control = Path.Combine(root, "control");
@@ -54,7 +55,6 @@ public sealed class RegistryProbeTests
         if (OperatingSystem.IsLinux()) File.SetUnixFileMode(tokenPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         var oldDigest = new string('b', 64);
         var newDigest = new string('a', 64);
-        var oldPinnedImagePulled = false;
         var runner = new FakeRunner
         {
             Handler = args =>
@@ -63,21 +63,14 @@ public sealed class RegistryProbeTests
                 if (args.SequenceEqual(["inspect", "--format", "{{.Image}}", "nuvio-downloader"])) return new ProcessResult(0, "sha256:old-image\n");
                 if (args.SequenceEqual(["image", "inspect", "sha256:old-image", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"])) return new ProcessResult(0, "");
                 if (args.SequenceEqual(["inspect", "--format", "{{.Config.Image}}", "nuvio-downloader"])) return new ProcessResult(0, $"ghcr.io/dani-rodr/nuviodownloader:latest@sha256:{oldDigest}\n");
-                if (args.SequenceEqual(["image", "inspect", $"ghcr.io/dani-rodr/nuviodownloader:latest@sha256:{oldDigest}", "--format", "{{.Id}}"]))
-                    return oldPinnedImagePulled ? new ProcessResult(0, "sha256:old-image\n") : new ProcessResult(1, "");
-                if (args.SequenceEqual(["pull", $"ghcr.io/dani-rodr/nuviodownloader:latest@sha256:{oldDigest}"]))
-                {
-                    oldPinnedImagePulled = true;
-                    return new ProcessResult(0, "");
-                }
-                if (args.SequenceEqual(["pull", "ghcr.io/dani-rodr/nuviodownloader:latest"])) return new ProcessResult(0, "");
-                if (args.SequenceEqual(["image", "inspect", "ghcr.io/dani-rodr/nuviodownloader:latest", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"])) return new ProcessResult(0, $"ghcr.io/dani-rodr/nuviodownloader@sha256:{newDigest}\n");
-                if (args.SequenceEqual(["image", "inspect", "ghcr.io/dani-rodr/nuviodownloader:latest", "--format", "{{.Id}}"])) return new ProcessResult(0, "sha256:new-image\n");
+                if (args.SequenceEqual(["image", "inspect", $"ghcr.io/dani-rodr/nuviodownloader:latest@sha256:{oldDigest}", "--format", "{{.Id}}"])) return new ProcessResult(0, "sha256:old-image\n");
+                if (args.SequenceEqual(["image", "inspect", "sha256:old-image", "--format", "{{.Os}}/{{.Architecture}}"])) return new ProcessResult(0, "linux/amd64");
+                if (args.SequenceEqual(["manifest", "inspect", "--verbose", "ghcr.io/dani-rodr/nuviodownloader:latest"])) return new ProcessResult(0, Manifest(newDigest));
+                if (args.SequenceEqual(["inspect", "--format", "{{.Config.Image}}", "nuvio-downloader"])) return new ProcessResult(0, $"ghcr.io/dani-rodr/nuviodownloader:latest@sha256:{oldDigest}\n");
+                if (args.SequenceEqual(["image", "inspect", $"ghcr.io/dani-rodr/nuviodownloader:latest@sha256:{oldDigest}", "--format", "{{.Id}}"])) return new ProcessResult(0, "sha256:old-image\n");
                 if (args.SequenceEqual(["image", "inspect", "sha256:old-image", "--format", "{{json .Config.Labels}}"])
                     || args.SequenceEqual(["image", "inspect", "sha256:new-image", "--format", "{{json .Config.Labels}}"]))
                     return new ProcessResult(0, "{\"org.opencontainers.image.revision\":\"abcdef1234567890\",\"org.opencontainers.image.version\":\"v1.2.3\"}");
-                if (args.SequenceEqual(["pull", $"ghcr.io/dani-rodr/nuviodownloader@sha256:{oldDigest}"])) return new ProcessResult(0, "");
-                if (args.SequenceEqual(["image", "inspect", $"ghcr.io/dani-rodr/nuviodownloader@sha256:{oldDigest}", "--format", "{{.Id}}"])) return new ProcessResult(0, "sha256:old-image\n");
                 throw new Xunit.Sdk.XunitException("Unexpected docker invocation.");
             }
         };
@@ -87,12 +80,12 @@ public sealed class RegistryProbeTests
             var result = await probe.CheckOnlyAsync(new UpdaterRequest(1, Guid.NewGuid().ToString("N"), "UpdateNow", DateTimeOffset.UtcNow, null), CancellationToken.None);
 
             Assert.Equal("UpdateAvailable", result.Status);
-            Assert.Equal(14, runner.Calls.Count);
+            Assert.DoesNotContain(runner.Calls, call => call[0] == "pull");
+            Assert.Contains(runner.Calls, call => call.SequenceEqual(["manifest", "inspect", "--verbose", "ghcr.io/dani-rodr/nuviodownloader:latest"]));
             Assert.DoesNotContain(runner.Calls, call => call.Contains("compose", StringComparer.Ordinal));
             var status = await File.ReadAllTextAsync(Path.Combine(control, "status", "update-status.json"));
             Assert.Contains("UpdateAvailable", status, StringComparison.Ordinal);
             Assert.Contains("sha256:" + new string('a', 64), status, StringComparison.Ordinal);
-            Assert.Contains("v1.2.3", status, StringComparison.Ordinal);
             Assert.Contains("abcdef1", status, StringComparison.Ordinal);
             Assert.DoesNotContain("synthetic-token", status, StringComparison.Ordinal);
         }
@@ -127,7 +120,7 @@ public sealed class RegistryProbeTests
     }
 
     [Fact]
-    public async Task CheckOnly_FailedLatestPullDoesNotOpenMaintenance()
+    public async Task CheckOnly_FailedManifestInspectionDoesNotOpenMaintenance()
     {
         var root = Path.Combine(Path.GetTempPath(), "nuvio-probe-" + Guid.NewGuid().ToString("N"));
         var control = Path.Combine(root, "control");
@@ -140,10 +133,11 @@ public sealed class RegistryProbeTests
         {
             var runner = new FakeRunner { Handler = args =>
             {
-                if (args[0] == "pull") return new ProcessResult(1, "private registry detail");
+                if (args.SequenceEqual(["manifest", "inspect", "--verbose", "ghcr.io/dani-rodr/nuviodownloader:latest"])) return new ProcessResult(1, "private registry detail");
                 if (args.SequenceEqual(["inspect", "--format", "{{.Image}}", "nuvio-downloader"])) return new ProcessResult(0, "sha256:old-image");
                 if (args.SequenceEqual(["image", "inspect", "sha256:old-image", "--format", "{{range .RepoDigests}}{{println .}}{{end}}" ]))
                     return new ProcessResult(0, "ghcr.io/dani-rodr/nuviodownloader@sha256:" + new string('b', 64));
+                if (args.SequenceEqual(["image", "inspect", "sha256:old-image", "--format", "{{.Os}}/{{.Architecture}}"])) return new ProcessResult(0, "linux/amd64");
                 return new ProcessResult(0, "");
             } };
             var probe = new RegistryProbe(root, runner, TimeProvider.System, enforceLinuxLayout: false);
@@ -173,6 +167,9 @@ public sealed class RegistryProbeTests
             return Task.FromResult(Handler(arguments.ToArray()));
         }
     }
+
+    private static string Manifest(string digest) =>
+        $"[{{\"Descriptor\":{{\"digest\":\"sha256:{digest}\",\"platform\":{{\"architecture\":\"amd64\",\"os\":\"linux\"}}}}}}]";
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {

@@ -9,8 +9,8 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly HashSet<string> SafeStates = new(StringComparer.Ordinal)
     {
-        "Waiting", "UpToDate", "UpdateAvailable", "Preparing", "CancellingWork", "Downloading", "Installing", "Restarting", "Restarted", "RestartFailed", "Draining", "Updated", "RolledBack", "Failed", "DeferredBusy",
-        "RegistryCredentialMissing", "RegistryCredentialInvalid", "RegistryAuthenticationFailed", "DockerUnavailable", "DockerOperationFailed",
+        "Waiting", "CheckingRegistry", "UpToDate", "UpdateAvailable", "Preparing", "CancellingWork", "Downloading", "Installing", "Restarting", "Restarted", "RestartFailed", "Draining", "Updated", "RolledBack", "Failed", "DeferredBusy",
+        "RegistryCredentialMissing", "RegistryCredentialInvalid", "RegistryAuthenticationFailed", "RegistryCheckTimedOut", "DockerUnavailable", "DockerOperationFailed",
         "ComposeUnavailable", "ComposeOperationFailed", "ImageDigestUnavailable", "MediaStorageUnavailable",
         "MediaStorageMarkerMismatch", "ReadinessFailed", "RollbackFailed", "UnexpectedFailure",
         "ControlStorageUnavailable", "ConfigurationUnavailable", "ConfigurationPermissionsInvalid", "UpdateRecoveryRequired", "MaintenanceReleaseFailed",
@@ -20,6 +20,7 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
     private static readonly IReadOnlyDictionary<string, string> SafeMessages = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["Waiting"] = "Waiting for the next scheduled check.",
+        ["CheckingRegistry"] = "Checking the latest image metadata.",
         ["UpToDate"] = "The installed image is current.",
         ["UpdateAvailable"] = "A newer image is available.",
         ["Draining"] = "Waiting for active application work to finish.",
@@ -37,6 +38,7 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         ["RegistryCredentialMissing"] = "A dedicated read-only GHCR credential is not configured.",
         ["RegistryCredentialInvalid"] = "The dedicated GHCR credential file is invalid.",
         ["RegistryAuthenticationFailed"] = "GHCR authentication failed.",
+        ["RegistryCheckTimedOut"] = "The image check took too long; try again shortly.",
         ["DockerUnavailable"] = "Docker is unavailable.",
         ["DockerOperationFailed"] = "The image check failed.",
         ["ComposeUnavailable"] = "Docker Compose is unavailable.",
@@ -130,6 +132,7 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
 
             var id = Guid.NewGuid().ToString("N");
             var path = Path.Combine(InboxPath, "update-operation.json");
+            if (File.Exists(path)) throw new InvalidOperationException("An updater request is already pending.");
             var temp = Path.Combine(InboxPath, $".update-operation-{id}.tmp");
             var payload = JsonSerializer.SerializeToUtf8Bytes(new UpdateOperationRequest(1, id, action,
                 DateTimeOffset.UtcNow, digest), JsonOptions);
@@ -156,9 +159,13 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
 
             return id;
         }
+        catch (IOException) when (File.Exists(Path.Combine(InboxPath, "update-operation.json")))
+        {
+            throw new InvalidOperationException("An updater request is already pending.");
+        }
         catch (IOException)
         {
-            throw new InvalidOperationException("The update helper is not ready.");
+            throw new InvalidOperationException("The updater request could not be saved. Check that maintenance storage is available.");
         }
     }
 

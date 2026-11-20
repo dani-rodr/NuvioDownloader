@@ -108,7 +108,7 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
         {
             "RegistryCredentialMissing", "RegistryCredentialInvalid", "RegistryAuthenticationFailed", "DockerUnavailable",
             "DockerOperationFailed", "ComposeUnavailable", "ComposeOperationFailed", "ImageDigestUnavailable",
-            "RollbackReferenceUnavailable", "MediaStorageUnavailable", "MediaStorageMarkerMismatch"
+            "RollbackReferenceUnavailable", "MediaStorageUnavailable", "MediaStorageMarkerMismatch", "RegistryCheckTimedOut"
         };
         if (!safeStatuses.Contains(status)) status = "UnexpectedFailure";
         return WriteStatusAsync(requestId, status, "The updater could not complete this step. Use the displayed status for guidance.",
@@ -120,6 +120,21 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
         if (request.Action is not ("CheckOnly" or "UpdateNow")) throw new UpdaterOperationException("UnsupportedAction");
         EnsureSecureLayout();
         using var updateLock = acquireProcessLock ? UpdateProcessLock.Acquire(root, enforceLinuxLayout) : null;
+        var requestCancellation = cancellationToken;
+        using var checkTimeout = CancellationTokenSource.CreateLinkedTokenSource(requestCancellation);
+        checkTimeout.CancelAfter(TimeSpan.FromSeconds(25));
+        try
+        {
+            return await CheckOnlyCoreAsync(request, checkTimeout.Token);
+        }
+        catch (OperationCanceledException) when (!requestCancellation.IsCancellationRequested && checkTimeout.IsCancellationRequested)
+        {
+            throw new UpdaterOperationException("RegistryCheckTimedOut");
+        }
+    }
+
+    private async Task<UpdaterResult> CheckOnlyCoreAsync(UpdaterRequest request, CancellationToken cancellationToken)
+    {
         var token = await ReadRegistryTokenAsync(cancellationToken);
         var login = await runner.RunAsync("docker", ["login", "ghcr.io", "--username", "dani-rodr", "--password-stdin"],
             token, TimeSpan.FromSeconds(30), cancellationToken);
@@ -127,36 +142,30 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
 
         var runningId = (await RunCaptureAsync(["inspect", "--format", "{{.Image}}", "nuvio-downloader"], cancellationToken)).Trim();
         var runningDigest = await ReadRunningDigestAsync(runningId, cancellationToken);
-        await WriteStatusAsync(request.RequestId, "Downloading", "Checking and downloading the latest image.", "", cancellationToken);
-        var pull = await runner.RunAsync("docker", ["pull", Image + ":latest"], null, TimeSpan.FromSeconds(180), cancellationToken);
-        if (pull.ExitCode != 0) throw new UpdaterOperationException("DockerOperationFailed");
-        var digestOutput = await RunCaptureAsync(["image", "inspect", Image + ":latest", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"], cancellationToken);
-        var digest = ParseDigest(digestOutput);
-        var latestId = (await RunCaptureAsync(["image", "inspect", Image + ":latest", "--format", "{{.Id}}"], cancellationToken)).Trim();
-        var status = string.Equals(runningId, latestId, StringComparison.Ordinal)
+        await WriteStatusAsync(request.RequestId, "CheckingRegistry", "Checking the latest image metadata.", "", cancellationToken);
+        var platform = (await RunCaptureAsync(["image", "inspect", runningId, "--format", "{{.Os}}/{{.Architecture}}"], cancellationToken)).Trim();
+        var platformParts = platform.Split('/', StringSplitOptions.TrimEntries);
+        if (platformParts.Length != 2) throw new UpdaterOperationException("ImageDigestUnavailable");
+        var manifestOutput = await RunCaptureAsync(["manifest", "inspect", "--verbose", Image + ":latest"], cancellationToken);
+        var digest = ParseManifestDigest(manifestOutput, platformParts[0], platformParts[1]);
+        var status = string.Equals(runningDigest, digest, StringComparison.Ordinal)
             ? "UpToDate"
             : "UpdateAvailable";
         var runningVersion = await ReadVersionLabelAsync(runningId, cancellationToken);
-        var latestVersion = await ReadVersionLabelAsync(latestId, cancellationToken);
+        var latestVersion = status == "UpToDate" ? runningVersion : null;
         if (status == "UpdateAvailable")
         {
-            var rollbackReference = Image + "@" + runningDigest;
-            var rollbackPull = await runner.RunAsync("docker", ["pull", rollbackReference], null,
-                TimeSpan.FromSeconds(180), cancellationToken);
-            if (rollbackPull.ExitCode != 0)
-                throw new UpdaterOperationException("RollbackReferenceUnavailable");
-            var rollbackId = (await RunCaptureAsync(["image", "inspect", rollbackReference, "--format", "{{.Id}}"], cancellationToken)).Trim();
-            if (!string.Equals(rollbackId, runningId, StringComparison.Ordinal))
-                throw new UpdaterOperationException("RollbackReferenceUnavailable");
+            await EnsureRollbackReferenceAsync(runningId, runningDigest, cancellationToken);
         }
         var message = status == "UpToDate" ? "The installed image is current." : "A newer image is available.";
         await WriteStatusAsync(request.RequestId, status, message, digest, cancellationToken, clock.GetUtcNow(), runningVersion, latestVersion, preserveVersions: false);
         return new UpdaterResult(1, request.RequestId, status, message, digest);
     }
 
-    private async Task<string> RunCaptureAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    private async Task<string> RunCaptureAsync(IReadOnlyList<string> arguments, CancellationToken cancellationToken,
+        TimeSpan? timeout = null)
     {
-        var result = await runner.RunAsync("docker", arguments, null, TimeSpan.FromSeconds(60), cancellationToken);
+        var result = await runner.RunAsync("docker", arguments, null, timeout ?? TimeSpan.FromSeconds(60), cancellationToken);
         if (result.ExitCode != 0) throw new UpdaterOperationException("DockerOperationFailed");
         return result.StandardOutput;
     }
@@ -195,22 +204,46 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
                 || configuredReference.AsSpan(prefix.Length).IndexOfAnyExcept("0123456789abcdef") >= 0)
                 throw new UpdaterOperationException("RollbackReferenceUnavailable");
             string configuredId;
-            try
-            {
-                configuredId = (await RunCaptureAsync(["image", "inspect", configuredReference, "--format", "{{.Id}}"], cancellationToken)).Trim();
-            }
-            catch (UpdaterOperationException inspectFailure) when (inspectFailure.Code == "DockerOperationFailed")
-            {
-                var restorePull = await runner.RunAsync("docker", ["pull", configuredReference], null,
-                    TimeSpan.FromSeconds(180), cancellationToken);
-                if (restorePull.ExitCode != 0)
-                    throw new UpdaterOperationException("RollbackReferenceUnavailable");
-                configuredId = (await RunCaptureAsync(["image", "inspect", configuredReference, "--format", "{{.Id}}"], cancellationToken)).Trim();
-            }
+            configuredId = (await RunCaptureAsync(["image", "inspect", configuredReference, "--format", "{{.Id}}"], cancellationToken)).Trim();
             if (!string.Equals(configuredId, runningId, StringComparison.Ordinal))
                 throw new UpdaterOperationException("RollbackReferenceUnavailable");
             return "sha256:" + configuredReference[prefix.Length..];
         }
+    }
+
+    private async Task EnsureRollbackReferenceAsync(string runningId, string runningDigest, CancellationToken cancellationToken)
+    {
+        var configuredReference = (await RunCaptureAsync(["inspect", "--format", "{{.Config.Image}}", "nuvio-downloader"], cancellationToken)).Trim();
+        var expected = Image + ":latest@" + runningDigest;
+        var configuredId = (await RunCaptureAsync(["image", "inspect", configuredReference, "--format", "{{.Id}}"], cancellationToken)).Trim();
+        if (!string.Equals(configuredReference, expected, StringComparison.Ordinal)
+            || !string.Equals(configuredId, runningId, StringComparison.Ordinal))
+            throw new UpdaterOperationException("RollbackReferenceUnavailable");
+    }
+
+    internal static string ParseManifestDigest(string output, string operatingSystem, string architecture)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(output);
+            var manifests = document.RootElement.ValueKind == JsonValueKind.Array
+                ? document.RootElement.EnumerateArray().ToArray()
+                : [document.RootElement];
+            foreach (var manifest in manifests)
+            {
+                if (!manifest.TryGetProperty("Descriptor", out var descriptor)
+                    || !descriptor.TryGetProperty("platform", out var platform)
+                    || !string.Equals(platform.GetProperty("os").GetString(), operatingSystem, StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(platform.GetProperty("architecture").GetString(), architecture, StringComparison.OrdinalIgnoreCase)) continue;
+                var digest = descriptor.GetProperty("digest").GetString();
+                if (digest is { Length: 71 } && digest.StartsWith("sha256:", StringComparison.Ordinal)
+                    && digest.AsSpan(7).IndexOfAnyExcept("0123456789abcdef") < 0) return digest;
+            }
+        }
+        catch (JsonException) { }
+        catch (InvalidOperationException) { }
+        catch (KeyNotFoundException) { }
+        throw new UpdaterOperationException("ImageDigestUnavailable");
     }
 
     private async Task<string> ReadRegistryTokenAsync(CancellationToken cancellationToken)

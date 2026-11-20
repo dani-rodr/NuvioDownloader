@@ -73,6 +73,7 @@
 ## Stable updater and remaining application state migration
 
 - [x] Install and activate the C# updater as the sole image updater and credential-change handler; retire the Python image-update path in the coordinated cutover. The restricted SQLite recovery backup was verified before rollout.
+- [x] Keep Settings update checks manifest-only (no image-layer pulls), correlate completion with the submitted request, bound registry checks, and report pending/write failures distinctly.
 - [ ] Extend updater safety verification: digest-pinned apply, maintenance drain, fresh post-restart zero-work acknowledgment, and readiness have been verified in production; rollback and interrupted-transaction recovery still have automated test coverage only.
 - [x] Complete the one-stage SQLite cleanup in source and production: remove continuous mirrors/reimports; retain bounded one-time importers and the external privileged control channel.
 - [ ] Add import/restore tests and a single coordinated cutover runbook; no multi-version legacy operation is required.

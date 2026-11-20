@@ -100,6 +100,26 @@ public sealed class FileUpdateControlClientTests
     }
 
     [Fact]
+    public async Task RequestCheckAsync_ExplainsWhenAnotherRequestIsStillPending()
+    {
+        var root = CreateRoot();
+        try
+        {
+            var inbox = Path.Combine(root, "inbox");
+            Directory.CreateDirectory(inbox);
+            await File.WriteAllTextAsync(Path.Combine(inbox, "update-operation.json"), "{}");
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateClient(root, inbox).RequestCheckAsync());
+
+            Assert.Equal("An updater request is already pending.", exception.Message);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RequestUpdateNowAsync_QueuesVerifiedLatestCheckWithoutDigest()
     {
         var root = CreateRoot();

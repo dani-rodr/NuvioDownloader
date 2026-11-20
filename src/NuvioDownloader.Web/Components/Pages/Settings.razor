@@ -417,8 +417,8 @@
         _statusMessage = null;
         try
         {
-            await UpdateControl.RequestCheckAsync();
-            await PollUpdateStatusAsync(applying: false);
+            var requestId = await UpdateControl.RequestCheckAsync();
+            await PollUpdateCheckAsync(requestId);
         }
         catch (InvalidOperationException exception)
         {
@@ -550,15 +550,30 @@
 
     private async Task RefreshStatusAfterCheckAsync(string requestId)
     {
-        for (var attempt = 0; attempt < 60; attempt++)
+        for (var attempt = 0; attempt < 15; attempt++)
         {
             await Task.Delay(TimeSpan.FromSeconds(2));
             await InvokeAsync(RefreshStatusAsync);
-            if (_status.RequestId == requestId && _status.Status != "Downloading")
+            if (_status.RequestId == requestId && IsTerminalCheckStatus(_status.Status))
             {
                 return;
             }
         }
+    }
+
+    private async Task PollUpdateCheckAsync(string requestId)
+    {
+        for (var attempt = 0; attempt < 15; attempt++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            await RefreshStatusAsync();
+            if (_status.RequestId == requestId && IsTerminalCheckStatus(_status.Status))
+            {
+                _statusMessage = _status.Message;
+                return;
+            }
+        }
+        _statusMessage = "The updater has not reported this check yet. It may still be queued; try again shortly.";
     }
 
     private async Task PollUpdateStatusAsync(bool applying)
@@ -583,6 +598,10 @@
         or "DockerOperationFailed" or "ComposeUnavailable" or "ComposeOperationFailed" or "ImageDigestUnavailable"
         or "RollbackReferenceUnavailable" or "MediaStorageUnavailable" or "MediaStorageMarkerMismatch" or "UnexpectedFailure"
         or "ControlStorageUnavailable" or "ConfigurationUnavailable" or "ConfigurationPermissionsInvalid";
+
+    private static bool IsTerminalCheckStatus(string status) => status is "UpToDate" or "UpdateAvailable"
+        or "RegistryCredentialMissing" or "RegistryCredentialInvalid" or "RegistryAuthenticationFailed" or "DockerUnavailable"
+        or "RegistryCheckTimedOut" or "DockerOperationFailed" or "ImageDigestUnavailable" or "UnexpectedFailure" or "ControlStorageUnavailable";
 
     private bool IsSecureAdminSession() => Navigation.Uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
 

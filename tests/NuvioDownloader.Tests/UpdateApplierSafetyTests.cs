@@ -389,12 +389,16 @@ public sealed class UpdateApplierSafetyTests
             }
             if (arguments.SequenceEqual(["login", "ghcr.io", "--username", "dani-rodr", "--password-stdin"]))
                 return Task.FromResult(new ProcessResult(0, ""));
-            if (arguments.SequenceEqual(["pull", "ghcr.io/dani-rodr/nuviodownloader:latest"]))
-                return Task.FromResult(new ProcessResult(0, ""));
-            if (arguments.SequenceEqual(["image", "inspect", "ghcr.io/dani-rodr/nuviodownloader:latest", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"]))
-                return Task.FromResult(new ProcessResult(0, "ghcr.io/dani-rodr/nuviodownloader@" + latestDigest));
             if (arguments.SequenceEqual(["inspect", "--format", "{{.Image}}", "nuvio-downloader"]))
                 return Task.FromResult(new ProcessResult(0, "sha256:old-image"));
+            if (arguments.SequenceEqual(["image", "inspect", "sha256:old-image", "--format", "{{.Os}}/{{.Architecture}}"]))
+                return Task.FromResult(new ProcessResult(0, "linux/amd64"));
+            if (arguments.SequenceEqual(["manifest", "inspect", "--verbose", "ghcr.io/dani-rodr/nuviodownloader:latest"]))
+                return Task.FromResult(new ProcessResult(0, Manifest(latestDigest[7..])));
+            if (arguments.SequenceEqual(["pull", "ghcr.io/dani-rodr/nuviodownloader@" + latestDigest]))
+                return Task.FromResult(new ProcessResult(0, ""));
+            if (arguments.SequenceEqual(["image", "inspect", "ghcr.io/dani-rodr/nuviodownloader@" + latestDigest, "--format", "{{.Id}}"]))
+                return Task.FromResult(new ProcessResult(0, "sha256:new-image"));
             if (arguments.SequenceEqual(["image", "inspect", "sha256:old-image", "--format", "{{range .RepoDigests}}{{println .}}{{end}}"]))
                 return Task.FromResult(new ProcessResult(0, "ghcr.io/dani-rodr/nuviodownloader@" + previousDigest));
             if (arguments.SequenceEqual(["inspect", "--format", "{{.State.Health.Status}}", "nuvio-downloader"]))
@@ -403,6 +407,9 @@ public sealed class UpdateApplierSafetyTests
                 return Task.FromResult(new ProcessResult(0, _containerStartedAt.ToString("O")));
             return Task.FromResult(new ProcessResult(0, ""));
         }
+
+        private static string Manifest(string digest) =>
+            $"[{{\"Descriptor\":{{\"digest\":\"sha256:{digest}\",\"platform\":{{\"architecture\":\"amd64\",\"os\":\"linux\"}}}}}}]";
 
         public async Task WriteFreshAcknowledgmentsAsync(CancellationToken cancellationToken)
         {
