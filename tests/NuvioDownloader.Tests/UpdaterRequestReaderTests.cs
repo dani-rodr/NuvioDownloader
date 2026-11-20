@@ -14,7 +14,7 @@ public sealed class UpdaterRequestReaderTests
         var result = await UpdaterCommand.RunAsync(["--version"], output, error, CancellationToken.None);
 
         Assert.Equal(0, result);
-        Assert.Equal("nuvio-downloader-updater protocol=1" + Environment.NewLine, output.ToString());
+        Assert.Equal("nuvio-downloader-updater protocol=2" + Environment.NewLine, output.ToString());
         Assert.Empty(error.ToString());
     }
 
@@ -44,6 +44,9 @@ public sealed class UpdaterRequestReaderTests
 
             await WriteAsync(path, new UpdaterRequest(1, id, "UpdateNow", DateTimeOffset.UtcNow, null));
             Assert.Equal("UpdateNow", (await UpdaterRequestReader.ReadAsync(path, CancellationToken.None))!.Action);
+
+            await WriteAsync(path, new UpdaterRequest(1, id, "RestartNow", DateTimeOffset.UtcNow, null));
+            Assert.Equal("RestartNow", (await UpdaterRequestReader.ReadAsync(path, CancellationToken.None))!.Action);
 
             await WriteAsync(path, new UpdaterRequest(2, id, "CheckOnly", DateTimeOffset.UtcNow, null));
             await Assert.ThrowsAsync<UpdaterProtocolException>(() => UpdaterRequestReader.ReadAsync(path, CancellationToken.None));

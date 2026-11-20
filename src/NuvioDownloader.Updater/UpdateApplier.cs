@@ -105,6 +105,55 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         return new UpdaterResult(1, request.RequestId, "Updated", "The new image passed readiness checks.");
     }
 
+    public async Task<UpdaterResult> RestartAsync(UpdaterRequest request, CancellationToken cancellationToken, bool acquireProcessLock = true)
+    {
+        if (request.Action != "RestartNow" || request.TargetDigest is not null)
+            throw new UpdaterOperationException("UnsupportedAction");
+        EnsureDeploymentLayout();
+        using var updateLock = acquireProcessLock ? UpdateProcessLock.Acquire(root, enforceLinuxLayout) : null;
+        try
+        {
+            await ComposeAsync(["config", "--quiet"], TimeSpan.FromSeconds(60), cancellationToken);
+            await WriteStatusAsync(request.RequestId, "Preparing", "Preparing a safe application restart.", null, cancellationToken);
+            await WriteMaintenanceRequestAsync(request.RequestId, clock.GetUtcNow() + _timeouts.Drain,
+                cancellationToken, "Restart");
+            await WriteStatusAsync(request.RequestId, "CancellingWork",
+                "Cancelling queued and active downloads/source checks, then safely finishing cleanup before restart.", null, cancellationToken);
+            if (!await WaitForIdleAsync(request.RequestId, null, _timeouts.Drain, cancellationToken))
+            {
+                DeleteRegularFile(MaintenancePath);
+                await WriteStatusAsync(request.RequestId, "DeferredBusy",
+                    "Application work did not become idle; no restart was performed.", null, cancellationToken);
+                return new UpdaterResult(1, request.RequestId, "DeferredBusy", "Application work did not become idle; no restart was performed.");
+            }
+
+            await WriteMaintenanceRequestAsync(request.RequestId, clock.GetUtcNow() + _timeouts.RecoveryLifetime,
+                cancellationToken, "Restart");
+            await WriteStatusAsync(request.RequestId, "Restarting", "Restarting the application and checking readiness.", null, cancellationToken);
+            await ComposeAsync(["restart", "--timeout", "60", "nuvio-downloader"], TimeSpan.FromSeconds(90), cancellationToken);
+            if (!await WaitForHealthyAsync(_timeouts.Readiness, cancellationToken))
+                throw new UpdaterOperationException("ReadinessFailed");
+            var startedAt = await ReadContainerStartedAtAsync(cancellationToken);
+            if (!await WaitForIdleAsync(request.RequestId, startedAt, _timeouts.RestartAck, cancellationToken))
+                throw new UpdaterOperationException("ReadinessFailed");
+
+            DeleteRegularFile(MaintenancePath);
+            await WriteStatusAsync(request.RequestId, "Restarted", "The application restarted and passed readiness checks.", null, cancellationToken);
+            return new UpdaterResult(1, request.RequestId, "Restarted", "The application restarted and passed readiness checks.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            await WriteStatusAsync(request.RequestId, "RestartFailed",
+                exception is UpdaterOperationException ? "The application did not pass restart readiness checks." : "The application restart failed safely.",
+                null, CancellationToken.None);
+            return new UpdaterResult(1, request.RequestId, "RestartFailed", "The application restart failed safely.");
+        }
+    }
+
     public async Task<UpdaterResult> ApplyCredentialChangeAsync(CredentialChangeRequest request,
         CancellationToken cancellationToken, bool acquireProcessLock = true)
     {
@@ -453,7 +502,7 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
 
     private async Task WriteMaintenanceRequestAsync(string requestId, DateTimeOffset expiresAt, CancellationToken cancellationToken, string operation = "Update")
     {
-        await AtomicJsonAsync(MaintenancePath, new { schemaVersion = 1, requestId, operation, expiresAt, cancelQueuedWork = operation == "Update" },
+        await AtomicJsonAsync(MaintenancePath, new { schemaVersion = 1, requestId, operation, expiresAt, cancelQueuedWork = operation is "Update" or "Restart" },
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead, cancellationToken, group: 1000);
     }
 
@@ -467,6 +516,7 @@ internal sealed class UpdateApplier(string root, IProcessRunner runner, TimeProv
         {
             schemaVersion = 1,
             helperAvailable = status is not ("RollbackFailed" or "UpdateRecoveryRequired" or "CredentialRecoveryRequired"),
+            restartAvailable = true,
             credentialEditorAvailable = OperatingSystem.IsLinux() && File.Exists("/usr/local/libexec/nuvio-downloader-updater"),
             status,
             message,

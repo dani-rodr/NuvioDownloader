@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NuvioDownloader.Core.Abstractions;
+using NuvioDownloader.Core.Logging;
 using NuvioDownloader.Core.Movies;
 using NuvioDownloader.Infrastructure.Library;
 using NuvioDownloader.Infrastructure.Maintenance;
@@ -79,7 +80,8 @@ public sealed class SqliteLibrarySnapshotStoreTests
         await using var database = await TestDatabase.CreateAsync();
         var movie = Movie("tt-safe", "Safe");
         var nuvio = new FakeNuvio(Movies(movie), new HttpRequestException("synthetic failure"));
-        var store = database.CreateStore(nuvio);
+        var events = new RecordingEventLog();
+        var store = database.CreateStore(nuvio, events);
 
         await store.RunCheckAsync("startup");
         var result = await store.RunCheckAsync("scheduled");
@@ -88,6 +90,48 @@ public sealed class SqliteLibrarySnapshotStoreTests
         Assert.Contains(snapshot.Movies, item => item.ContentId == movie.ContentId);
         Assert.True(result.HasSuccessfulSnapshot);
         Assert.Equal("remote-request-failed", result.SafeError);
+        var failureEvent = Assert.Single(events.Events, item => item.Code == "library.check_failed");
+        Assert.Contains("fetch", failureEvent.Message, StringComparison.Ordinal);
+        Assert.Contains("HttpRequestException", failureEvent.Message, StringComparison.Ordinal);
+        Assert.Matches("^[0-9a-f]{32}$", failureEvent.CorrelationId!);
+    }
+
+    [Fact]
+    public async Task RunCheckAsync_ManualRetryImmediatelyStartsANewAttemptAfterFailure()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var movie = Movie("tt-retry", "Retry Movie");
+        var nuvio = new FakeNuvio(Movies(movie), new HttpRequestException("synthetic failure"), Movies(movie));
+        var store = database.CreateStore(nuvio);
+
+        await store.RunCheckAsync("startup");
+        var failed = await store.RunCheckAsync("scheduled");
+        var recovered = await store.RunCheckAsync("manual");
+
+        Assert.Equal("remote-request-failed", failed.SafeError);
+        Assert.True(recovered.HasSuccessfulSnapshot);
+        Assert.Null(recovered.SafeError);
+        Assert.Equal(3, nuvio.CallCount);
+        Assert.Contains((await store.GetSnapshotAsync()).Movies, item => item.ContentId == movie.ContentId);
+    }
+
+    [Fact]
+    public async Task RunCheckAsync_TimeoutCompletesAttemptAndAllowsRecoveryRetry()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var movie = Movie("tt-timeout-retry", "Timeout Retry Movie");
+        var neverCompletes = new TaskCompletionSource<IReadOnlyList<SavedMovie>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nuvio = new FakeNuvio(neverCompletes.Task, Movies(movie));
+        var store = database.CreateStore(nuvio, checkTimeout: TimeSpan.FromSeconds(2));
+
+        var timedOut = await store.RunCheckAsync("startup");
+        var recovered = await store.RunCheckAsync("manual");
+
+        Assert.Equal("library-check-timeout", timedOut.SafeError);
+        Assert.False((await store.GetStatusAsync()).IsChecking);
+        Assert.True(recovered.HasSuccessfulSnapshot);
+        Assert.Null(recovered.SafeError);
+        Assert.Equal(2, nuvio.CallCount);
     }
 
     [Fact]
@@ -373,13 +417,18 @@ public sealed class SqliteLibrarySnapshotStoreTests
     private sealed class FakeNuvio(params object[] responses) : INuvioLibraryClient
     {
         private int _index;
+        public int CallCount => Volatile.Read(ref _index);
 
-        public Task<IReadOnlyList<SavedMovie>> GetSavedMoviesAsync(CancellationToken cancellationToken = default)
+        public async Task<IReadOnlyList<SavedMovie>> GetSavedMoviesAsync(CancellationToken cancellationToken = default)
         {
             var response = responses[Math.Min(Interlocked.Increment(ref _index) - 1, responses.Length - 1)];
-            return response is Exception exception
-                ? Task.FromException<IReadOnlyList<SavedMovie>>(exception)
-                : Task.FromResult((IReadOnlyList<SavedMovie>)response);
+            return response switch
+            {
+                Exception exception => throw exception,
+                Task<IReadOnlyList<SavedMovie>> task => await task.WaitAsync(cancellationToken),
+                IReadOnlyList<SavedMovie> movies => movies,
+                _ => throw new InvalidOperationException("Unsupported fake Nuvio response.")
+            };
         }
     }
 
@@ -409,13 +458,16 @@ public sealed class SqliteLibrarySnapshotStoreTests
             return new TestDatabase(directory, generations, factory);
         }
 
-        public SqliteLibrarySnapshotStore CreateStore(INuvioLibraryClient nuvio) => new(
+        public SqliteLibrarySnapshotStore CreateStore(INuvioLibraryClient nuvio, IApplicationEventLog? eventLog = null,
+            TimeSpan? checkTimeout = null) => new(
             factory,
             nuvio,
             new MaintenanceGate(),
             generations,
             new TestApplicationLifetime(),
-            NullLogger<SqliteLibrarySnapshotStore>.Instance);
+            NullLogger<SqliteLibrarySnapshotStore>.Instance,
+            eventLog,
+            checkTimeout);
 
         public ValueTask DisposeAsync()
         {
@@ -423,6 +475,20 @@ public sealed class SqliteLibrarySnapshotStoreTests
             Directory.Delete(directory, recursive: true);
             return ValueTask.CompletedTask;
         }
+    }
+
+    private sealed class RecordingEventLog : IApplicationEventLog
+    {
+        public List<ApplicationEvent> Events { get; } = [];
+        public Task WriteAsync(string severity, string code, string message, string? contentId = null,
+            string? movieTitle = null, string? correlationId = null, CancellationToken cancellationToken = default)
+        {
+            Events.Add(new ApplicationEvent(DateTimeOffset.UtcNow, severity, code, message, contentId, movieTitle, correlationId));
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<ApplicationEvent>> ReadRecentAsync(int count = 200, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<ApplicationEvent>>(Events.Take(count).ToArray());
     }
 
     private sealed class TestContextFactory(DbContextOptions<LibraryDbContext> options, CacheGenerationStore generations) : IDbContextFactory<LibraryDbContext>

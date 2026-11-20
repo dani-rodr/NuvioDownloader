@@ -1,7 +1,10 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using System.Net;
+using System.Text.Json;
 using NuvioDownloader.Core.Abstractions;
+using NuvioDownloader.Core.Logging;
 using NuvioDownloader.Core.Movies;
 
 namespace NuvioDownloader.Infrastructure.Library;
@@ -12,8 +15,11 @@ public sealed class SqliteLibrarySnapshotStore(
     IMaintenanceGate maintenanceGate,
     CacheGenerationStore generations,
     IHostApplicationLifetime lifetime,
-    ILogger<SqliteLibrarySnapshotStore> logger) : ILibrarySnapshotStore
+    ILogger<SqliteLibrarySnapshotStore> logger,
+    IApplicationEventLog? eventLog = null,
+    TimeSpan? checkTimeout = null) : ILibrarySnapshotStore
 {
+    private readonly TimeSpan _checkTimeout = checkTimeout ?? TimeSpan.FromMinutes(10);
     private readonly object _checkSync = new();
     private readonly SemaphoreSlim _snapshotAdmissionGate = new(1, 1);
     private Task<LibraryCheckStatus>? _activeCheck;
@@ -108,49 +114,62 @@ public sealed class SqliteLibrarySnapshotStore(
         {
             if (!generations.IsLibraryTrusted) return PendingCredentialStatus();
             _checking = true;
-            if (trigger == "manual")
-            {
-                var latest = await GetStatusAsync(cancellationToken);
-                if (latest.LastCheckedAt is DateTimeOffset lastAttempt
-                    && DateTimeOffset.UtcNow - lastAttempt < TimeSpan.FromMinutes(1))
-                {
-                    return latest;
-                }
-            }
             var profile = generations.Current.ProfileGeneration;
             using var operation = maintenanceGate.EnterOperation("Nuvio library check");
             var started = DateTimeOffset.UtcNow;
-            using var checkTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            checkTimeout.CancelAfter(TimeSpan.FromMinutes(10));
+            var applicationToken = cancellationToken;
+            using var checkTimeout = CancellationTokenSource.CreateLinkedTokenSource(applicationToken);
+            checkTimeout.CancelAfter(_checkTimeout);
+            cancellationToken = checkTimeout.Token;
+            var attemptId = Guid.NewGuid().ToString("N");
+            var stage = "fetch";
+            if (eventLog is not null)
+                await eventLog.WriteAsync("Information", "library.check_started",
+                    "Nuvio library check started.", correlationId: attemptId, cancellationToken: cancellationToken);
             IReadOnlyList<SavedMovie> fetched;
             try
             {
                 fetched = await nuvio.GetSavedMoviesAsync(checkTimeout.Token);
                 Validate(fetched);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (applicationToken.IsCancellationRequested)
             {
                 throw;
             }
             catch (OperationCanceledException) when (checkTimeout.IsCancellationRequested)
             {
                 logger.LogWarning("Nuvio library check reached its time limit.");
-                await RecordFailureAsync(trigger, profile, started, "library-check-timeout", cancellationToken);
-                return await GetStatusAsync(cancellationToken);
+                await RecordFailureAsync(trigger, profile, started, "library-check-timeout", applicationToken);
+                if (eventLog is not null)
+                    await eventLog.WriteAsync("Error", "library.check_timeout", "Nuvio library check exceeded its time limit.",
+                        correlationId: attemptId, cancellationToken: applicationToken);
+                return await GetStatusAsync(applicationToken);
             }
-            catch (Exception exception)
+            catch (Exception fetchException)
             {
-                var safeError = exception switch
+                var safeError = fetchException switch
                 {
+                    HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } => "nuvio-authentication-failed",
+                    HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => "nuvio-rate-limited",
+                    HttpRequestException exception when exception.StatusCode is { } status && (int)status >= 500 => "nuvio-service-error",
                     HttpRequestException => "remote-request-failed",
+                    JsonException => "invalid-library-response",
                     InvalidOperationException => "invalid-library-response",
                     _ => "library-check-failed"
                 };
-                logger.LogWarning("Nuvio library check failed ({SafeError}).", safeError);
-                await RecordFailureAsync(trigger, profile, started, safeError, cancellationToken);
-                return await GetStatusAsync(cancellationToken);
+                logger.LogWarning("Nuvio library check failed at stage {Stage} ({SafeError}, {ExceptionType}, attempt {AttemptId}).",
+                    stage, safeError, fetchException.GetType().Name, attemptId);
+                await RecordFailureAsync(trigger, profile, started, safeError, applicationToken);
+                if (eventLog is not null)
+                    await eventLog.WriteAsync("Error", "library.check_failed",
+                        $"Nuvio library check failed during {stage} ({safeError}; {fetchException.GetType().Name}).",
+                        correlationId: attemptId, cancellationToken: applicationToken);
+                return await GetStatusAsync(applicationToken);
             }
 
+            try
+            {
+            stage = "snapshot-write";
             await _snapshotAdmissionGate.WaitAsync(cancellationToken);
             try
             {
@@ -234,7 +253,38 @@ public sealed class SqliteLibrarySnapshotStore(
             {
                 _snapshotAdmissionGate.Release();
             }
+            }
+            catch (OperationCanceledException) when (checkTimeout.IsCancellationRequested && !applicationToken.IsCancellationRequested)
+            {
+                logger.LogWarning("Nuvio library check exceeded its time limit during {Stage} (attempt {AttemptId}).", stage, attemptId);
+                await RecordFailureAsync(trigger, profile, started, "library-check-timeout", applicationToken);
+                if (eventLog is not null)
+                    await eventLog.WriteAsync("Error", "library.check_timeout",
+                        $"Nuvio library check exceeded its time limit during {stage}.",
+                        correlationId: attemptId, cancellationToken: applicationToken);
+                return await GetStatusAsync(applicationToken);
+            }
+            catch (OperationCanceledException) when (applicationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception persistException)
+            {
+                var safeError = stage == "snapshot-write" ? "snapshot-write-failed" : "library-check-failed";
+                logger.LogWarning("Nuvio library check failed at stage {Stage} ({SafeError}, {ExceptionType}, attempt {AttemptId}).",
+                    stage, safeError, persistException.GetType().Name, attemptId);
+                await RecordFailureAsync(trigger, profile, started, safeError, applicationToken);
+                if (eventLog is not null)
+                    await eventLog.WriteAsync("Error", "library.check_failed",
+                        $"Nuvio library check failed during {stage} ({safeError}; {persistException.GetType().Name}).",
+                        correlationId: attemptId, cancellationToken: applicationToken);
+                return await GetStatusAsync(applicationToken);
+            }
             logger.LogInformation("Nuvio library check completed with {MovieCount} movies.", fetched.Count);
+            if (eventLog is not null)
+                await eventLog.WriteAsync("Information", "library.check_completed",
+                    $"Nuvio library check completed with {fetched.Count} saved movies.", correlationId: attemptId,
+                    cancellationToken: cancellationToken);
             return await GetStatusAsync(cancellationToken);
         }
         finally

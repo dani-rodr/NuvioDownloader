@@ -164,7 +164,7 @@ jobs:
           SOURCE_REVISION: ${{ github.sha }}
         run: |
           chmod 0755 artifacts/updater/nuvio-downloader-updater
-          test "$(artifacts/updater/nuvio-downloader-updater --version)" = "nuvio-downloader-updater protocol=1"
+          test "$(artifacts/updater/nuvio-downloader-updater --version)" = "nuvio-downloader-updater protocol=2"
           cd artifacts
           tar -C updater -czf "nuvio-downloader-updater-${SOURCE_REVISION}-linux-x64.tar.gz" nuvio-downloader-updater
           sha256sum "nuvio-downloader-updater-${SOURCE_REVISION}-linux-x64.tar.gz" > "nuvio-downloader-updater-${SOURCE_REVISION}-linux-x64.tar.gz.sha256"

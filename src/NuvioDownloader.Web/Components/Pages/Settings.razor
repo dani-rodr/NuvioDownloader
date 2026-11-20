@@ -209,6 +209,16 @@
             <p class="small muted mt-2 mb-0">Updates are manual. Update now verifies the latest image before safely cancelling queued work and applying it.</p>
         </div>
     </section>
+    <section class="settings-card">
+        <div class="settings-content">
+            <h2 class="h5">Recovery</h2>
+            <p class="small">Last resort: safely restart the application without changing its image or configuration. Queued and active downloads/source checks are cancelled; cleanup and file operations must finish first.</p>
+            <button class="btn btn-outline-danger" @onclick="RequestRestartAsync" disabled="@(!_status.HelperAvailable || !_status.RestartAvailable || _checking || !IsSecureAdminSession())">
+                Restart application
+            </button>
+            <p class="small muted mt-2 mb-0">If active work does not become idle, the updater will defer the restart instead of force-stopping it. @if (!_status.RestartAvailable) { <span>Install the current verified updater artifact to enable this action.</span> }</p>
+        </div>
+    </section>
 </section>
 
 @code {
@@ -453,6 +463,39 @@
         }
     }
 
+    private async Task RequestRestartAsync()
+    {
+        if (!IsSecureAdminSession() || !_status.HelperAvailable || _checking) return;
+        bool confirmed;
+        try
+        {
+            confirmed = await JavaScript.InvokeAsync<bool>("confirm",
+                "Restart the application? Queued and active downloads/source checks will be cancelled. Active cleanup and file operations must finish first; the restart will be deferred if the app is still busy.");
+        }
+        catch (Microsoft.JSInterop.JSException)
+        {
+            _statusMessage = "The confirmation dialog is unavailable. No restart was requested.";
+            return;
+        }
+        if (!confirmed) return;
+
+        _checking = true;
+        _statusMessage = null;
+        try
+        {
+            await UpdateControl.RequestRestartAsync();
+            await PollUpdateStatusAsync(applying: true);
+        }
+        catch (InvalidOperationException exception)
+        {
+            _statusMessage = exception.Message;
+        }
+        finally
+        {
+            _checking = false;
+        }
+    }
+
     private async Task SaveCredentialsAsync()
     {
         if (!IsSecureAdminSession() || !_status.CredentialEditorAvailable)
@@ -535,7 +578,7 @@
     }
 
     private static bool IsTerminalUpdateStatus(string status) => status is
-        "UpToDate" or "Updated" or "RolledBack" or "Failed" or "DeferredBusy" or "ReadinessFailed" or "RollbackFailed"
+        "UpToDate" or "Updated" or "Restarted" or "RestartFailed" or "RolledBack" or "Failed" or "DeferredBusy" or "ReadinessFailed" or "RollbackFailed"
         or "RegistryCredentialMissing" or "RegistryCredentialInvalid" or "RegistryAuthenticationFailed" or "DockerUnavailable"
         or "DockerOperationFailed" or "ComposeUnavailable" or "ComposeOperationFailed" or "ImageDigestUnavailable"
         or "RollbackReferenceUnavailable" or "MediaStorageUnavailable" or "MediaStorageMarkerMismatch" or "UnexpectedFailure"

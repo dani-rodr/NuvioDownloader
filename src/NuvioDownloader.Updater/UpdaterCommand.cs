@@ -14,7 +14,7 @@ internal static class UpdaterCommand
     {
         if (args.Length == 1 && args[0] == "--version")
         {
-            await output.WriteLineAsync($"nuvio-downloader-updater protocol={ProtocolVersion}");
+            await output.WriteLineAsync("nuvio-downloader-updater protocol=2");
             return 0;
         }
 
@@ -106,6 +106,13 @@ internal static class UpdaterCommand
                     }
                 }
 
+                if (request.Action == "RestartNow")
+                {
+                    var result = await applier.RestartAsync(request, cancellationToken, acquireProcessLock: false);
+                    await output.WriteLineAsync(JsonSerializer.Serialize(result, JsonOptions));
+                    return result.Status is "Restarted" or "DeferredBusy" ? 0 : 5;
+                }
+
                 await output.WriteLineAsync(JsonSerializer.Serialize(new UpdaterResult(
                     ProtocolVersion,
                     request.RequestId,
@@ -195,7 +202,7 @@ internal static class UpdaterRequestReader
             || request.SchemaVersion != ProtocolVersion
             || !Guid.TryParseExact(request.RequestId, "N", out var requestGuid)
             || !string.Equals(requestGuid.ToString("N"), request.RequestId, StringComparison.Ordinal)
-            || request.Action is not ("CheckOnly" or "UpdateNow")
+            || request.Action is not ("CheckOnly" or "UpdateNow" or "RestartNow")
             || request.CreatedAtUtc.Offset != TimeSpan.Zero
             || request.CreatedAtUtc > DateTimeOffset.UtcNow.AddMinutes(2)
             || request.CreatedAtUtc < DateTimeOffset.UtcNow.AddMinutes(-10)

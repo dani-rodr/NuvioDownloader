@@ -9,7 +9,7 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly HashSet<string> SafeStates = new(StringComparer.Ordinal)
     {
-        "Waiting", "UpToDate", "UpdateAvailable", "Preparing", "CancellingWork", "Downloading", "Installing", "Restarting", "Draining", "Updated", "RolledBack", "Failed", "DeferredBusy",
+        "Waiting", "UpToDate", "UpdateAvailable", "Preparing", "CancellingWork", "Downloading", "Installing", "Restarting", "Restarted", "RestartFailed", "Draining", "Updated", "RolledBack", "Failed", "DeferredBusy",
         "RegistryCredentialMissing", "RegistryCredentialInvalid", "RegistryAuthenticationFailed", "DockerUnavailable", "DockerOperationFailed",
         "ComposeUnavailable", "ComposeOperationFailed", "ImageDigestUnavailable", "MediaStorageUnavailable",
         "MediaStorageMarkerMismatch", "ReadinessFailed", "RollbackFailed", "UnexpectedFailure",
@@ -28,6 +28,8 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         ["Downloading"] = "Downloading the latest verified image.",
         ["Installing"] = "Installing the verified image.",
         ["Restarting"] = "Restarting the application and checking readiness.",
+        ["Restarted"] = "The application restarted and passed readiness checks.",
+        ["RestartFailed"] = "The application restart did not pass readiness checks; operator attention may be required.",
         ["Failed"] = "The update failed; check updater status and recovery state.",
         ["Updated"] = "The new image passed readiness checks.",
         ["RolledBack"] = "The update failed readiness checks; the previous image was restored.",
@@ -86,7 +88,7 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
             var available = status.HelperAvailable && status.Status is not ("RegistryCredentialMissing" or "RegistryAuthenticationFailed" or "RollbackFailed" or "UnexpectedFailure");
             var requestId = Guid.TryParseExact(status.RequestId, "N", out _) ? status.RequestId : null;
             return new UpdateStatusSnapshot(available, status.CredentialEditorAvailable, status.Status, SafeMessages[status.Status], lastCheck, updatedAt, digest, requestId,
-                SafeVersion(status.RunningVersion), SafeVersion(status.LatestVersion));
+                SafeVersion(status.RunningVersion), SafeVersion(status.LatestVersion), status.RestartAvailable);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -104,6 +106,16 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
     public async Task<string> RequestUpdateNowAsync(CancellationToken cancellationToken = default)
     {
         return await RequestOperationAsync("UpdateNow", null, cancellationToken);
+    }
+
+    public async Task<string> RequestRestartAsync(CancellationToken cancellationToken = default)
+    {
+        var status = await ReadStatusAsync(cancellationToken);
+        if (!status.HelperAvailable || !status.RestartAvailable)
+            throw new InvalidOperationException("The installed updater does not report restart support.");
+        if (status.Status is "Preparing" or "CancellingWork" or "Downloading" or "Installing" or "Restarting" or "Draining")
+            throw new InvalidOperationException("The updater is already handling another maintenance operation.");
+        return await RequestOperationAsync("RestartNow", null, cancellationToken);
     }
 
     private async Task<string> RequestOperationAsync(string action, string? digest, CancellationToken cancellationToken)
@@ -167,7 +179,8 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
         string? AvailableDigest,
         string? RequestId = null,
         string? RunningVersion = null,
-        string? LatestVersion = null);
+        string? LatestVersion = null,
+        bool RestartAvailable = false);
 
     private sealed record UpdateOperationRequest(int SchemaVersion, string RequestId, string Action,
         DateTimeOffset CreatedAtUtc, string? TargetDigest);

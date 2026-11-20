@@ -11,7 +11,7 @@
         <div>
             <p class="eyebrow">APPLICATION ACTIVITY</p>
             <h1>Logs</h1>
-            <p class="muted">Recent safe application events. Credentials, request URLs, and response content are not shown.</p>
+            <p class="muted">Recent safe application events, newest first. Credentials, request URLs, and response content are not shown.</p>
         </div>
         <button class="btn btn-outline-primary" @onclick="RefreshAsync" disabled="@_loading">
             @(_loading ? "Refreshing…" : "Refresh")
@@ -66,7 +66,7 @@
     private readonly CancellationTokenSource _lifetime = new();
 
     private IEnumerable<NuvioDownloader.Core.Logging.ApplicationEvent> FilteredEvents =>
-        _severity == "All" ? _events : _events.Where(entry => entry.Severity.Equals(_severity, StringComparison.OrdinalIgnoreCase));
+        (_severity == "All" ? _events : _events.Where(entry => entry.Severity.Equals(_severity, StringComparison.OrdinalIgnoreCase))).Reverse();
 
     protected override async Task OnInitializedAsync()
     {
@@ -82,7 +82,7 @@
         {
             _events = await EventLog.ReadRecentAsync(500);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             _error = true;
             _events = [];

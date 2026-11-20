@@ -18,4 +18,11 @@ public sealed class UpdatesController(IUpdateControlClient updates) : Controller
         status = "Requested",
         message = "Update requested. The updater will verify the latest image before safely cancelling work and applying it."
     });
+    [HttpPost("restart")]
+    public async Task<IActionResult> Restart(CancellationToken ct) => Accepted(value: new
+    {
+        requestId = await updates.RequestRestartAsync(ct),
+        status = "Requested",
+        message = "Restart requested. The updater will safely drain active work before restarting the application."
+    });
 }

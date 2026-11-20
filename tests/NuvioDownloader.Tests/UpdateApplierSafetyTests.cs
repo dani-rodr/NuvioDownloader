@@ -5,6 +5,51 @@ namespace NuvioDownloader.Tests;
 public sealed class UpdateApplierSafetyTests
 {
     [Fact]
+    public async Task RestartAsync_DrainsAndRestartsCurrentContainerWithoutChangingImageConfiguration()
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var sandbox = await Sandbox.CreateAsync();
+        var requestId = Guid.NewGuid().ToString("N");
+        var environment = "IMAGE_TAG=sha256:" + new string('a', 64) + "\nMEDIA_STORAGE_ID=test-storage\n";
+        await File.WriteAllTextAsync(Path.Combine(sandbox.Root, ".env"), environment);
+        await File.WriteAllTextAsync(Path.Combine(sandbox.Root, "compose.lxc.yaml"), "services: {}\n");
+        await File.WriteAllTextAsync(Path.Combine(sandbox.Control, "ack", "maintenance-ack.json"),
+            $$"""{"schemaVersion":1,"requestId":"{{requestId}}","state":"Idle","activeOperations":0,"updatedAt":"{{now:O}}"}""");
+        var runner = new RestartRunner(now.AddMinutes(-1));
+        var timeouts = new UpdaterTimeouts(TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(20), TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(10));
+        var applier = new UpdateApplier(sandbox.Root, runner, TimeProvider.System, enforceLinuxLayout: false, timeouts: timeouts);
+
+        var result = await applier.RestartAsync(new UpdaterRequest(1, requestId, "RestartNow", now, null), CancellationToken.None);
+
+        Assert.Equal("Restarted", result.Status);
+        Assert.Contains(runner.Calls, call => call.Contains("restart", StringComparer.Ordinal) && call.Contains("nuvio-downloader", StringComparer.Ordinal));
+        Assert.DoesNotContain(runner.Calls, call => call.Contains("--force-recreate", StringComparer.Ordinal));
+        Assert.Equal(environment, await File.ReadAllTextAsync(Path.Combine(sandbox.Root, ".env")));
+        Assert.False(File.Exists(Path.Combine(sandbox.Control, "maintenance", "maintenance-request.json")));
+        Assert.Contains("Restarted", await File.ReadAllTextAsync(Path.Combine(sandbox.Control, "status", "update-status.json")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RestartAsync_DefersWhenApplicationDoesNotBecomeIdle()
+    {
+        var now = DateTimeOffset.UtcNow;
+        await using var sandbox = await Sandbox.CreateAsync();
+        await File.WriteAllTextAsync(Path.Combine(sandbox.Root, ".env"), "IMAGE_TAG=sha256:" + new string('a', 64) + "\n");
+        await File.WriteAllTextAsync(Path.Combine(sandbox.Root, "compose.lxc.yaml"), "services: {}\n");
+        var runner = new RestartRunner(now.AddMinutes(-1));
+        var timeouts = new UpdaterTimeouts(TimeSpan.FromMilliseconds(30), TimeSpan.FromMinutes(20), TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(5));
+        var applier = new UpdateApplier(sandbox.Root, runner, TimeProvider.System, enforceLinuxLayout: false, timeouts: timeouts);
+
+        var result = await applier.RestartAsync(new UpdaterRequest(1, Guid.NewGuid().ToString("N"), "RestartNow", now, null), CancellationToken.None);
+
+        Assert.Equal("DeferredBusy", result.Status);
+        Assert.DoesNotContain(runner.Calls, call => call.Contains("restart", StringComparer.Ordinal));
+        Assert.False(File.Exists(Path.Combine(sandbox.Control, "maintenance", "maintenance-request.json")));
+    }
+
+    [Fact]
     public async Task ApplyAsync_RejectsDigestNotPublishedByCheckOnlyWithoutDockerOrMaintenance()
     {
         await using var sandbox = await Sandbox.CreateAsync();
@@ -300,6 +345,24 @@ public sealed class UpdateApplierSafetyTests
             TimeSpan timeout, CancellationToken cancellationToken)
         {
             Calls.Add(arguments.ToArray());
+            return Task.FromResult(new ProcessResult(0, ""));
+        }
+    }
+
+    private sealed class RestartRunner(DateTimeOffset startedAt) : IProcessRunner
+    {
+        public List<string[]> Calls { get; } = [];
+
+        public Task<ProcessResult> RunAsync(string fileName, IReadOnlyList<string> arguments, string? standardInput,
+            TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            Calls.Add(arguments.ToArray());
+            if (arguments.Contains("--format", StringComparer.Ordinal)
+                && arguments.Contains("{{.State.Health.Status}}", StringComparer.Ordinal))
+                return Task.FromResult(new ProcessResult(0, "healthy"));
+            if (arguments.Contains("--format", StringComparer.Ordinal)
+                && arguments.Contains("{{.State.StartedAt}}", StringComparer.Ordinal))
+                return Task.FromResult(new ProcessResult(0, startedAt.ToString("O")));
             return Task.FromResult(new ProcessResult(0, ""));
         }
     }

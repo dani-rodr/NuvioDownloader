@@ -18,7 +18,8 @@ public sealed record UpdateStatusSnapshot(
     string? AvailableDigest = null,
     string? RequestId = null,
     string? RunningVersion = null,
-    string? LatestVersion = null);
+    string? LatestVersion = null,
+    bool RestartAvailable = false);
 
 public interface IApplicationSettingsStore
 {
@@ -31,6 +32,7 @@ public interface IUpdateControlClient
     Task<UpdateStatusSnapshot> ReadStatusAsync(CancellationToken cancellationToken = default);
     Task<string> RequestCheckAsync(CancellationToken cancellationToken = default);
     Task<string> RequestUpdateNowAsync(CancellationToken cancellationToken = default);
+    Task<string> RequestRestartAsync(CancellationToken cancellationToken = default);
 }
 
 public interface IIntegrationCredentialClient

@@ -85,7 +85,7 @@ BACKUP=""
 cleanup() { rm -f -- "$STAGED"; }
 trap cleanup EXIT HUP INT TERM
 install -o root -g root -m 0750 -- "$SOURCE" "$STAGED"
-if [ "$("$STAGED" --version 2>/dev/null)" != "nuvio-downloader-updater protocol=1" ]; then
+if [ "$("$STAGED" --version 2>/dev/null)" != "nuvio-downloader-updater protocol=2" ]; then
     echo "The staged updater failed its protocol health check." >&2
     exit 1
 fi

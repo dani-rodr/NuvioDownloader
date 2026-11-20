@@ -17,6 +17,59 @@ namespace NuvioDownloader.Tests;
 public sealed class DownloadCoordinatorTests
 {
     [Fact]
+    public async Task SearchFailureAndNoSources_AreRecordedAsDifferentTerminalEvents()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var failedLog = new FakeEventLog();
+            var failedCoordinator = CreateCoordinator(new FakeStorage(root),
+                new StubHandler(_ => throw new InvalidOperationException("No transfer expected")), 4,
+                sourceResult: new SourceSearchResult([], 2), eventLog: failedLog);
+            await RunJobAsync(failedCoordinator);
+            Assert.Contains(failedLog.Events, item => item.Code == "source.search_failed" && item.Severity == "Error");
+
+            var noSourcesLog = new FakeEventLog();
+            var noSourcesCoordinator = CreateCoordinator(new FakeStorage(root),
+                new StubHandler(_ => throw new InvalidOperationException("No transfer expected")), 4,
+                sourceResult: new SourceSearchResult([], 0), eventLog: noSourcesLog);
+            await RunJobAsync(noSourcesCoordinator);
+            Assert.Contains(noSourcesLog.Events, item => item.Code == "source.no_cached_candidates" && item.Severity == "Information");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SearchAuthenticationFailure_ExplainsConfigurationProblemWithoutLoggingCredentials()
+    {
+        var root = CreateTestRoot();
+        try
+        {
+            var eventLog = new FakeEventLog();
+            var coordinator = CreateCoordinator(new FakeStorage(root),
+                new StubHandler(_ => throw new InvalidOperationException("No transfer expected")), 4,
+                eventLog: eventLog,
+                sourceException: new HttpRequestException("synthetic", null, HttpStatusCode.Unauthorized));
+
+            await RunJobAsync(coordinator);
+
+            var job = Assert.Single(coordinator.GetJobs());
+            Assert.Contains("rejected the configured credentials", job.Error, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(eventLog.Events, item => item.Code == "source.search_request_failed"
+                && item.Message.Contains("HTTP", StringComparison.OrdinalIgnoreCase) == false
+                && item.Message.Contains("credentials", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(eventLog.Events, item => item.Message.Contains("synthetic", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task DownloadCandidateAsync_RejectsHtmlBeforePublication()
     {
         var root = CreateTestRoot();
@@ -466,7 +519,10 @@ public sealed class DownloadCoordinatorTests
         long sizeBytes,
         long maximumBytes = 1024,
         MaintenanceGate? gate = null,
-        IDbContextFactory<LibraryDbContext>? databaseContexts = null)
+        IDbContextFactory<LibraryDbContext>? databaseContexts = null,
+        SourceSearchResult? sourceResult = null,
+        FakeEventLog? eventLog = null,
+        Exception? sourceException = null)
     {
         var stateRoot = Path.Combine(((FakeStorage)storage).Root, "state");
         if (databaseContexts is null)
@@ -484,7 +540,7 @@ public sealed class DownloadCoordinatorTests
         }
 
         return new(
-            new FakeResolver(sizeBytes),
+            new FakeResolver(sizeBytes, sourceResult, sourceException),
             storage,
             new SafeDownloadTransport(new FakeHttpClientFactory(new HttpClient(handler))),
             Options.Create(new MediaOptions
@@ -494,7 +550,7 @@ public sealed class DownloadCoordinatorTests
                 MinimumFreeSpaceBytes = 0,
                 MaximumDownloadBytes = maximumBytes
             }),
-            new FakeEventLog(),
+            eventLog ?? new FakeEventLog(),
             gate ?? new MaintenanceGate(),
             new AlwaysSavedLibrarySnapshotStore(),
             databaseContexts);
@@ -565,10 +621,11 @@ public sealed class DownloadCoordinatorTests
         return root;
     }
 
-    private sealed class FakeResolver(long sizeBytes) : IMovieSourceResolver
+    private sealed class FakeResolver(long sizeBytes, SourceSearchResult? sourceResult = null, Exception? sourceException = null) : IMovieSourceResolver
     {
-        public Task<SourceSearchResult> SearchAsync(SavedMovie movie, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new SourceSearchResult(
+        public Task<SourceSearchResult> SearchAsync(SavedMovie movie, CancellationToken cancellationToken = default) => sourceException is not null
+            ? Task.FromException<SourceSearchResult>(sourceException)
+            : Task.FromResult(sourceResult ?? new SourceSearchResult(
                 [new DownloadCandidate(new Uri("https://media.example/movie.mkv"), "movie.mkv", "test", sizeBytes, true, false, new Dictionary<string, string>())],
                 0));
     }
@@ -618,7 +675,12 @@ public sealed class DownloadCoordinatorTests
 
     private sealed class FakeEventLog : IApplicationEventLog
     {
-        public Task WriteAsync(string severity, string code, string message, string? contentId = null, string? movieTitle = null, string? correlationId = null, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public List<(string Severity, string Code, string Message)> Events { get; } = [];
+        public Task WriteAsync(string severity, string code, string message, string? contentId = null, string? movieTitle = null, string? correlationId = null, CancellationToken cancellationToken = default)
+        {
+            Events.Add((severity, code, message));
+            return Task.CompletedTask;
+        }
 
         public Task<IReadOnlyList<ApplicationEvent>> ReadRecentAsync(int count = 200, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<ApplicationEvent>>([]);

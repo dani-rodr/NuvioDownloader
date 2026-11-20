@@ -28,6 +28,9 @@
 
 - [x] Keep administrator login credentials env-only; Nuvio/AIOStreams credential settings use the restricted write-only helper path. Home Assistant integration remains out of scope.
 - [x] Add bounded redacted structured application events and Logs view.
+- [x] Record source-search outcomes, sync attempt stage/safe error/attempt ID, and make log reads fail visibly; manual Nuvio sync retries can start a fresh attempt after failure, with a 10-minute deadline covering fetch and snapshot persistence.
+- [x] Add a confirmation-gated Settings restart through the restricted updater channel; wait for the normal maintenance drain, safely cancel queued/active downloads, defer while busy, and require readiness plus a fresh idle acknowledgment. Restart capability is advertised only by the updated updater.
+- [ ] Publish and verify the protocol-2 updater artifact, install it only through the approved verified updater procedure, and coordinate an approved app/helper rollout before enabling Settings restart in production.
 - [x] Rename the library page to Movies and add Settings/Logs navigation.
 - [x] Add env-only administrator login credentials and reject login over untrusted HTTP.
 - [x] Require administrator authentication for Movies, Settings, Logs, and interactive endpoints; add logout, expiry revalidation, and local return-path checks.

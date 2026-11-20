@@ -284,6 +284,7 @@ internal sealed class RegistryProbe(string root, IProcessRunner runner, TimeProv
         {
             schemaVersion = 1,
             helperAvailable = true,
+            restartAvailable = true,
             credentialEditorAvailable = CredentialEditorAvailable,
             status,
             message,

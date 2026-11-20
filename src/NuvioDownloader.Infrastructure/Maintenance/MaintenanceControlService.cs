@@ -72,8 +72,8 @@ public sealed class MaintenanceControlService(
 
         if (request.SchemaVersion != 1
             || !Guid.TryParseExact(request.RequestId, "N", out _)
-            || request.Operation is not ("Update" or "CredentialChange")
-            || request.CancelQueuedWork && request.Operation != "Update"
+            || request.Operation is not ("Update" or "CredentialChange" or "Restart")
+            || request.CancelQueuedWork && request.Operation is not ("Update" or "Restart")
             || request.ExpiresAt <= DateTimeOffset.UtcNow
             || request.ExpiresAt > DateTimeOffset.UtcNow.AddHours(1))
         {

@@ -62,7 +62,7 @@
                 }
                 else
                 {
-                    <span class="text-warning"> The latest check did not complete; showing the last successful snapshot.</span>
+                    <span class="text-warning"> @DescribeLibraryCheckError(_libraryStatus.SafeError) The last successful snapshot is still shown.</span>
                 }
             }
         </p>
@@ -692,6 +692,22 @@
             _checking = false;
         }
     }
+
+    private static string DescribeLibraryCheckError(string? error) => error switch
+    {
+        "remote-request-failed" => "Nuvio could not complete the library request. Check the configured account and network, then try Sync Nuvio again.",
+        "nuvio-authentication-failed" => "Nuvio rejected the configured account credentials. Check the Nuvio integration settings.",
+        "nuvio-rate-limited" => "Nuvio temporarily rate-limited the library request. Wait briefly, then try Sync Nuvio again.",
+        "nuvio-service-error" => "Nuvio returned a temporary service error. Wait briefly, then try Sync Nuvio again.",
+        "invalid-library-response" => "Nuvio returned incomplete or invalid library data; no partial snapshot was applied.",
+        "library-check-timeout" => "The Nuvio library check exceeded its time limit.",
+        "snapshot-write-failed" => "The check could not safely finish saving. The last known complete snapshot remains available; try again.",
+        "credential-change-pending" => "The credential helper has not yet confirmed the account change.",
+        "library-check-failed" => "The library check failed unexpectedly; its safe diagnostic code is library-check-failed.",
+        { Length: > 0 } when error.All(character => char.IsAsciiLetterOrDigit(character) || character == '-')
+            => $"The library check failed (safe code: {error}).",
+        _ => "The library check did not complete."
+    };
 
     private async Task SyncJellyfinAsync()
     {

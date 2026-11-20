@@ -10,8 +10,10 @@ namespace NuvioDownloader.Tests;
 
 public sealed class MaintenanceControlServiceTests
 {
-    [Fact]
-    public async Task ValidRequestClosesAdmissionUntilHelperRemovesIt()
+    [Theory]
+    [InlineData("Update")]
+    [InlineData("Restart")]
+    public async Task ValidRequestClosesAdmissionUntilHelperRemovesIt(string operation)
     {
         var root = Path.Combine(Path.GetTempPath(), $"nuvio-maintenance-control-{Guid.NewGuid():N}");
         Directory.CreateDirectory(Path.Combine(root, "maintenance"));
@@ -34,7 +36,7 @@ public sealed class MaintenanceControlServiceTests
         try
         {
             await File.WriteAllTextAsync(requestPath, JsonSerializer.Serialize(
-                new MaintenanceRequestMessage(1, requestId, "Update", DateTimeOffset.UtcNow.AddMinutes(1)),
+                new MaintenanceRequestMessage(1, requestId, operation, DateTimeOffset.UtcNow.AddMinutes(1), operation == "Restart"),
                 new JsonSerializerOptions(JsonSerializerDefaults.Web)));
             await service.StartAsync(CancellationToken.None);
 

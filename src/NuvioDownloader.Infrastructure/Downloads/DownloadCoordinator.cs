@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Threading.Channels;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
@@ -400,6 +401,7 @@ public sealed class DownloadCoordinator(
         string? stagingPath = null;
         var pausedForMaintenance = false;
         var cleanupSucceeded = true;
+        var stage = "preparation";
 
         try
         {
@@ -424,31 +426,46 @@ public sealed class DownloadCoordinator(
             }
 
             SetJob(movie, DownloadStatus.Searching, 0, null, null);
+            stage = "source-search";
             await eventLog.WriteAsync("Information", "source.search_started", "Searching for eligible cached sources.", movie.ContentId, movie.Title);
             var search = await sourceResolver.SearchAsync(movie, token);
             await eventLog.WriteAsync("Information", "source.search_completed", search.Candidates.Count == 0
                 ? "Source search returned no eligible candidates."
                 : "Source search found an eligible candidate.", movie.ContentId, movie.Title);
+            if (search.SourceErrorCount > 0 && search.Candidates.Count > 0)
+            {
+                await eventLog.WriteAsync("Warning", "source.search_partial_failure",
+                    $"Source search found {search.Candidates.Count} eligible candidate(s), but {search.SourceErrorCount} source(s) reported an error.",
+                    movie.ContentId, movie.Title);
+            }
             if (search.Candidates.Count == 0)
             {
                 if (search.SourceErrorCount > 0)
                 {
                     SetJob(movie, DownloadStatus.Failed, 0, null, "Some sources failed during search. Refresh and retry.");
+                    await eventLog.WriteAsync("Error", "source.search_failed",
+                        $"No eligible cached source was found; {search.SourceErrorCount} source(s) reported an error.",
+                        movie.ContentId, movie.Title);
                 }
                 else
                 {
                     if (queued.AutomaticallyManaged && autoManageSuppressions is not null)
                         await autoManageSuppressions.SuppressAsync(movie.ContentId, "NoSources", token);
                     SetJob(movie, DownloadStatus.NoSources, 0, null, "AIOStreams returned no cached download sources.");
+                    await eventLog.WriteAsync("Information", "source.no_cached_candidates",
+                        "No eligible cached source was returned; this can be a normal availability outcome.", movie.ContentId, movie.Title);
                 }
                 return false;
             }
 
             var candidate = search.Candidates[0];
+            stage = "transfer";
             if (candidate.SizeBytes.HasValue
                 && (candidate.SizeBytes.Value <= 0 || candidate.SizeBytes.Value > mediaOptions.Value.MaximumDownloadBytes))
             {
                 SetJob(movie, DownloadStatus.Failed, 0, candidate.SizeBytes, "The source has invalid or unsupported size metadata.");
+                await eventLog.WriteAsync("Error", "download.invalid_source_size",
+                    "The selected source reported invalid or unsupported size metadata.", movie.ContentId, movie.Title);
                 return false;
             }
 
@@ -458,6 +475,8 @@ public sealed class DownloadCoordinator(
                 && snapshot.StagingAvailableBytes - estimatedBytes < mediaOptions.Value.MinimumFreeSpaceBytes)
             {
                 SetJob(movie, DownloadStatus.Failed, 0, estimatedBytes, "Insufficient staging space while preserving the configured reserve.");
+                await eventLog.WriteAsync("Error", "download.staging_space_insufficient",
+                    "The transfer was not started because staging space would fall below the configured reserve.", movie.ContentId, movie.Title);
                 return false;
             }
 
@@ -479,8 +498,10 @@ public sealed class DownloadCoordinator(
         }
         catch (Exception exception)
         {
-            SetJob(movie, DownloadStatus.Failed, 0, null, SafeError(exception));
-            await eventLog.WriteAsync("Error", "download.failed", SafeError(exception), movie.ContentId, movie.Title);
+            var safeError = SafeError(exception, stage);
+            SetJob(movie, DownloadStatus.Failed, 0, null, safeError);
+            await eventLog.WriteAsync("Error", stage == "source-search" ? "source.search_request_failed" : "download.failed",
+                $"{stage}: {safeError}", movie.ContentId, movie.Title);
         }
         finally
         {
@@ -687,11 +708,19 @@ public sealed class DownloadCoordinator(
             DateTimeOffset.UtcNow);
     }
 
-    private static string SafeError(Exception exception) => exception switch
+    private static string SafeError(Exception exception, string stage) => exception switch
     {
+        HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } when stage == "source-search" =>
+            "AIOStreams rejected the configured credentials. Check its integration settings.",
+        HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } when stage == "source-search" =>
+            "AIOStreams rate-limited the source search. Wait briefly, then retry.",
+        HttpRequestException requestException when requestException.StatusCode is { } status && (int)status >= 500 && stage == "source-search" =>
+            $"AIOStreams returned a temporary server error (HTTP {(int)status}).",
         HttpRequestException requestException when requestException.StatusCode is not null =>
             $"A request failed with HTTP {(int)requestException.StatusCode.Value}.",
+        HttpRequestException when stage == "source-search" => "AIOStreams could not be reached. Check connectivity and retry.",
         HttpRequestException => "A source or service could not be reached.",
+        InvalidOperationException when stage == "source-search" => "AIOStreams returned an invalid search response.",
         IOException or InvalidOperationException => "A local storage or source validation operation failed. Refresh and retry.",
         _ => "The download failed unexpectedly. Check application logs for a redacted diagnostic."
     };

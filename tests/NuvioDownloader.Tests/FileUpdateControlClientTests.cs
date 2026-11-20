@@ -19,6 +19,7 @@ public sealed class FileUpdateControlClientTests
             {
                 schemaVersion = 1,
                 helperAvailable = true,
+                restartAvailable = true,
                 status = "UpdateAvailable",
                 message = "password=do-not-expose",
                 updatedAt = DateTimeOffset.UtcNow,
@@ -32,6 +33,7 @@ public sealed class FileUpdateControlClientTests
             Assert.Equal("A newer image is available.", result.Message);
             Assert.DoesNotContain("do-not-expose", result.Message);
             Assert.NotNull(result.AvailableDigest);
+            Assert.True(result.RestartAvailable);
         }
         finally
         {
@@ -120,6 +122,38 @@ public sealed class FileUpdateControlClientTests
             Assert.Contains("\"action\":\"UpdateNow\"", content);
             Assert.Contains("\"targetDigest\":null", content);
             Assert.Contains(requestId, content, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RequestRestartAsync_QueuesRestartOperationWithoutImageOrDigestControls()
+    {
+        var root = CreateRoot();
+        try
+        {
+            var inbox = Path.Combine(root, "inbox");
+            Directory.CreateDirectory(inbox);
+            await File.WriteAllTextAsync(Path.Combine(root, "status.json"), JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                helperAvailable = true,
+                restartAvailable = true,
+                status = "UpToDate",
+                updatedAt = DateTimeOffset.UtcNow
+            }));
+            var client = CreateClient(root, inbox);
+
+            var requestId = await client.RequestRestartAsync();
+            var content = await File.ReadAllTextAsync(Path.Combine(inbox, "update-operation.json"));
+
+            Assert.Contains("\"action\":\"RestartNow\"", content);
+            Assert.Contains("\"targetDigest\":null", content);
+            Assert.Contains(requestId, content, StringComparison.Ordinal);
+            Assert.DoesNotContain("docker", content, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
