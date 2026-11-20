@@ -63,6 +63,10 @@
                 else
                 {
                     <span class="text-warning"> @DescribeLibraryCheckError(_libraryStatus.SafeError) The last successful snapshot is still shown.</span>
+                    @if (_libraryStatus.SafeError == "profile-selection-required")
+                    {
+                        <a class="ms-1" href="/settings">Choose profile in Settings</a>
+                    }
                 }
             }
         </p>

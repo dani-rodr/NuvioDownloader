@@ -15,6 +15,28 @@ public sealed class CredentialRequestReaderTests
         CredentialRequestReader.ValidateRequest(request, requestId);
     }
 
+    [Fact]
+    public void ValidateRequest_AcceptsPositiveNuvioProfileIndex()
+    {
+        var requestId = Guid.NewGuid().ToString("N");
+        var request = new CredentialChangeRequest(1, requestId, "CredentialChange",
+            new Dictionary<string, string> { ["NUVIO_PROFILE_ID"] = "2" }, Array.Empty<string>());
+
+        CredentialRequestReader.ValidateRequest(request, requestId);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("two")]
+    public void ValidateRequest_RejectsInvalidNuvioProfileIndex(string value)
+    {
+        var requestId = Guid.NewGuid().ToString("N");
+        var request = new CredentialChangeRequest(1, requestId, "CredentialChange",
+            new Dictionary<string, string> { ["NUVIO_PROFILE_ID"] = value }, Array.Empty<string>());
+
+        Assert.Throws<JsonException>(() => CredentialRequestReader.ValidateRequest(request, requestId));
+    }
+
     [Theory]
     [InlineData("ADMIN_PASSWORD")]
     [InlineData("IMAGE_TAG")]

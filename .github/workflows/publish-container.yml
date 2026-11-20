@@ -87,9 +87,55 @@ jobs:
           if bash scripts/validate-release-tag.sh v01.2.3; then exit 1; fi
           if bash scripts/validate-release-tag.sh v1.2; then exit 1; fi
 
-  publish:
-    if: github.event_name != 'pull_request' && (github.event_name != 'push' || needs.image-changes.outputs.image == 'true')
+  release-version:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.image-changes.outputs.image == 'true'
     needs: [test, image-changes]
+    concurrency:
+      group: nuvio-stable-release
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Assign and push the next patch tag
+        id: version
+        shell: bash
+        env:
+          SOURCE_REVISION: ${{ github.sha }}
+        run: |
+          existing="$(git tag --points-at "$SOURCE_REVISION" --list 'v[0-9]*' | sort -V | tail -n 1)"
+          if [[ -n "$existing" ]]; then
+            bash scripts/validate-release-tag.sh "$existing"
+            tag="$existing"
+          else
+            latest="$(git tag --list 'v[0-9]*' | sort -V | tail -n 1)"
+            if [[ -z "$latest" ]]; then
+              major=1 minor=0 patch=0
+            else
+              bash scripts/validate-release-tag.sh "$latest"
+              IFS=. read -r major minor patch <<< "${latest#v}"
+              patch=$((patch + 1))
+            fi
+            tag="v${major}.${minor}.${patch}"
+            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              echo "Refusing to reuse existing release tag $tag for a different commit." >&2
+              exit 1
+            fi
+            git tag -a "$tag" -m "Release $tag" "$SOURCE_REVISION"
+            git push origin "refs/tags/$tag"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  publish:
+    if: always() && github.event_name != 'pull_request' && needs.test.result == 'success' && needs.image-changes.result == 'success' && (needs.release-version.result == 'success' || needs.release-version.result == 'skipped') && (github.event_name != 'push' || needs.image-changes.outputs.image == 'true')
+    needs: [test, image-changes, release-version]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -117,10 +163,12 @@ jobs:
             type=sha,prefix=sha-,format=long
             type=ref,event=branch
             type=ref,event=tag
+            type=raw,value=${{ needs.release-version.outputs.tag || 'development' }},enable=${{ needs.release-version.outputs.tag != '' }}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=latest,enable=${{ needs.release-version.outputs.tag != '' }}
           labels: |
             org.opencontainers.image.source=https://github.com/dani-rodr/NuvioDownloader
-            org.opencontainers.image.version=${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'development' }}
+            org.opencontainers.image.version=${{ needs.release-version.outputs.tag != '' && needs.release-version.outputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'development') }}
 
       - name: Build and publish image
         uses: docker/build-push-action@v6

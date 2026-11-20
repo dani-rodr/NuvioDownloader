@@ -6,6 +6,7 @@
 @inject NuvioDownloader.Core.Settings.IApplicationSettingsStore SettingsStore
 @inject NuvioDownloader.Core.Settings.IUpdateControlClient UpdateControl
 @inject NuvioDownloader.Core.Settings.IIntegrationCredentialClient CredentialControl
+@inject NuvioDownloader.Core.Abstractions.INuvioProfileClient NuvioProfiles
 @inject NuvioDownloader.Core.Abstractions.ILibraryCheckPreferencesStore LibraryCheckPreferences
 @inject NuvioDownloader.Core.Jellyfin.IJellyfinLibrary Jellyfin
 @inject NuvioDownloader.Core.Jellyfin.IJellyfinConfigurationStore JellyfinConfiguration
@@ -112,6 +113,28 @@
             {
                 <p class="small muted mt-2 mb-0">Credential entry is unavailable until the restricted LXC configuration helper is installed and the Settings session uses trusted HTTPS.</p>
             }
+        </div>
+    </section>
+    <section class="settings-card">
+        <div class="settings-content">
+            <h2 class="h5">Nuvio profile</h2>
+            <p class="muted">Choose which Nuvio profile supplies the saved-movie list. Profile names are fetched using the configured Nuvio credentials.</p>
+            <p class="small">Configured profile: @(_configuredProfileIndex is { } configured ? $"Profile {configured}" : "Automatic (only works when the account has one profile)")</p>
+            <div class="d-flex gap-2 align-items-center flex-wrap">
+                <button class="btn btn-outline-primary" @onclick="LoadNuvioProfilesAsync" disabled="@(_loadingProfiles || !IsSecureAdminSession())">@(_loadingProfiles ? "Loading…" : "Load profiles")</button>
+                @if (_nuvioProfiles.Count > 0)
+                {
+                    <select class="form-select" style="max-width: 24rem" aria-label="Nuvio profile" @bind="_selectedProfileIndex" disabled="@_savingProfile">
+                        @foreach (var profile in _nuvioProfiles)
+                        {
+                            <option value="@profile.Index">@profile.Name (profile @profile.Index)</option>
+                        }
+                    </select>
+                    <button class="btn btn-primary" @onclick="SaveNuvioProfileAsync" disabled="@(_savingProfile || !IsSecureAdminSession() || !_status.CredentialEditorAvailable || _selectedProfileIndex is null)">@(_savingProfile ? "Queueing…" : "Save profile")</button>
+                }
+            </div>
+            @if (_profileMessage is not null) { <p class="small mt-2 mb-0" role="status">@_profileMessage</p> }
+            <p class="small muted mt-2 mb-0">Changing the profile invalidates the previous Nuvio library cache and queues the safe configuration helper. The app will restart when the change is applied.</p>
         </div>
     </section>
     <section class="settings-card">
@@ -227,6 +250,12 @@
     private string? _statusMessage;
     private string? _credentialMessage;
     private bool _savingCredentials;
+    private bool _loadingProfiles;
+    private bool _savingProfile;
+    private string? _profileMessage;
+    private int? _configuredProfileIndex;
+    private int? _selectedProfileIndex;
+    private IReadOnlyList<NuvioDownloader.Core.Abstractions.NuvioProfile> _nuvioProfiles = [];
     private int _libraryCheckInterval = 1;
     private bool _libraryCheckSaving;
     private string? _libraryCheckMessage;
@@ -252,6 +281,8 @@
     protected override async Task OnInitializedAsync()
     {
         _ = await SettingsStore.ReadAsync();
+        _configuredProfileIndex = int.TryParse(Configuration["NUVIO_PROFILE_ID"], out var configuredProfile) && configuredProfile > 0
+            ? configuredProfile : null;
         try
         {
             _libraryCheckInterval = await LibraryCheckPreferences.GetIntervalMinutesAsync();
@@ -268,6 +299,76 @@
         }
         catch (InvalidOperationException) { }
         await RefreshJellyfinStatusAsync();
+    }
+
+    private async Task LoadNuvioProfilesAsync()
+    {
+        if (!IsSecureAdminSession() || _loadingProfiles) return;
+        _loadingProfiles = true;
+        _profileMessage = null;
+        try
+        {
+            _nuvioProfiles = await NuvioProfiles.GetProfilesAsync();
+            _selectedProfileIndex = _configuredProfileIndex is { } configured && _nuvioProfiles.Any(profile => profile.Index == configured)
+                ? configured
+                : _nuvioProfiles.FirstOrDefault()?.Index;
+            _profileMessage = _nuvioProfiles.Count == 0
+                ? "No Nuvio profiles were returned. Check the account and try again."
+                : $"Loaded {_nuvioProfiles.Count} profile(s).";
+        }
+        catch (NuvioDownloader.Infrastructure.Nuvio.NuvioApiClient.NuvioLibraryException exception)
+        {
+            _nuvioProfiles = [];
+            _profileMessage = exception.SafeCode switch
+            {
+                "nuvio-configuration-invalid" => "Nuvio credentials are incomplete or invalid.",
+                "nuvio-authentication-invalid-response" => "Nuvio sign-in did not return a usable session.",
+                "profile-list-invalid" => "Nuvio returned an unreadable profile list.",
+                _ => "Nuvio profiles could not be loaded. Try again."
+            };
+        }
+        catch (HttpRequestException exception)
+        {
+            _nuvioProfiles = [];
+            _profileMessage = exception.StatusCode switch
+            {
+                System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden => "Nuvio rejected the configured credentials.",
+                System.Net.HttpStatusCode.TooManyRequests => "Nuvio is rate limiting requests. Try again shortly.",
+                >= System.Net.HttpStatusCode.InternalServerError => "Nuvio is temporarily unavailable. Try again shortly.",
+                _ => "Could not reach Nuvio. Check the connection and try again."
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            _nuvioProfiles = [];
+            _profileMessage = "Loading Nuvio profiles timed out. Try again.";
+        }
+        finally
+        {
+            _loadingProfiles = false;
+        }
+    }
+
+    private async Task SaveNuvioProfileAsync()
+    {
+        if (!IsSecureAdminSession() || _savingProfile || _selectedProfileIndex is not { } selected) return;
+        _savingProfile = true;
+        _profileMessage = null;
+        try
+        {
+            await CredentialControl.SubmitAsync(
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["NUVIO_PROFILE_ID"] = selected.ToString(System.Globalization.CultureInfo.InvariantCulture) },
+                Array.Empty<string>());
+            _profileMessage = "Profile change queued. The library will refresh after the helper applies it and the app restarts.";
+        }
+        catch (InvalidOperationException exception)
+        {
+            _profileMessage = exception.Message;
+        }
+        finally
+        {
+            _savingProfile = false;
+        }
     }
 
     private async Task RefreshJellyfinStatusAsync()

@@ -11,7 +11,7 @@ namespace NuvioDownloader.Infrastructure.Nuvio;
 
 public sealed class NuvioApiClient(
     IHttpClientFactory httpClientFactory,
-    IOptions<NuvioOptions> options) : INuvioLibraryClient
+    IOptions<NuvioOptions> options) : INuvioLibraryClient, INuvioProfileClient
 {
     public const string HttpClientName = "nuvio";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
@@ -27,7 +27,13 @@ public sealed class NuvioApiClient(
         var client = httpClientFactory.CreateClient(HttpClientName);
         client.BaseAddress = new Uri(settings.ApiBaseUrl.TrimEnd('/') + "/");
         var token = await SignInAsync(client, settings, cancellationToken);
-        var profileIndex = settings.ProfileIndex ?? await GetSingleProfileIndexAsync(client, settings, token, cancellationToken);
+        var profileIndex = settings.ProfileIndex;
+        if (profileIndex is null)
+        {
+            var profiles = await FetchProfilesAsync(client, settings, token, cancellationToken);
+            if (profiles.Count != 1) throw new NuvioLibraryException("profile-selection-required");
+            profileIndex = profiles[0].Index;
+        }
 
         const int pageSize = 500;
         var offset = 0;
@@ -37,7 +43,7 @@ public sealed class NuvioApiClient(
             using var request = CreateRpcRequest(
                 "rest/v1/rpc/sync_pull_library",
                 token,
-                new LibraryRequest(profileIndex, pageSize, offset),
+                new LibraryRequest(profileIndex.Value, pageSize, offset),
                 settings.ApiKey);
             using var response = await client.SendAsync(request, cancellationToken);
             await EnsureSuccessAsync(response, cancellationToken);
@@ -79,6 +85,16 @@ public sealed class NuvioApiClient(
         }
     }
 
+    public async Task<IReadOnlyList<NuvioProfile>> GetProfilesAsync(CancellationToken cancellationToken = default)
+    {
+        var settings = options.Value;
+        Validate(settings);
+        var client = httpClientFactory.CreateClient(HttpClientName);
+        client.BaseAddress = new Uri(settings.ApiBaseUrl.TrimEnd('/') + "/");
+        var token = await SignInAsync(client, settings, cancellationToken);
+        return await FetchProfilesAsync(client, settings, token, cancellationToken);
+    }
+
     private static async Task<string> SignInAsync(HttpClient client, NuvioOptions settings, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "auth/v1/token?grant_type=password")
@@ -94,7 +110,7 @@ public sealed class NuvioApiClient(
             : throw new NuvioLibraryException("nuvio-authentication-invalid-response");
     }
 
-    private static async Task<int> GetSingleProfileIndexAsync(
+    private static async Task<IReadOnlyList<NuvioProfile>> FetchProfilesAsync(
         HttpClient client,
         NuvioOptions settings,
         string token,
@@ -103,11 +119,20 @@ public sealed class NuvioApiClient(
         using var request = CreateRpcRequest("rest/v1/rpc/sync_pull_profiles", token, new { }, settings.ApiKey);
         using var response = await client.SendAsync(request, cancellationToken);
         await EnsureSuccessAsync(response, cancellationToken);
-        var profiles = await response.Content.ReadFromJsonAsync<List<ProfileRow>>(JsonOptions, cancellationToken) ?? [];
-        return profiles.Count == 1
-            ? profiles[0].ProfileIndex
-            : throw new NuvioLibraryException("profile-selection-required");
+        var rows = await response.Content.ReadFromJsonAsync<List<ProfileRow>>(JsonOptions, cancellationToken)
+                   ?? throw new NuvioLibraryException("profile-list-invalid");
+        if (rows.Count > 100 || rows.Any(row => row.ProfileIndex is null or <= 0)
+            || rows.Select(row => row.ProfileIndex).Distinct().Count() != rows.Count)
+            throw new NuvioLibraryException("profile-list-invalid");
+        return rows.Select(row => new NuvioProfile(row.ProfileIndex!.Value,
+                SafeProfileName(row.Name ?? row.ProfileName ?? row.DisplayName, row.ProfileIndex.Value)))
+            .ToArray();
     }
+
+    private static string SafeProfileName(string? name, int index) =>
+        !string.IsNullOrWhiteSpace(name) && name.Length <= 100 && !name.Any(char.IsControl)
+            ? name
+            : $"Profile {index}";
 
     private static HttpRequestMessage CreateRpcRequest(string path, string token, object body, string apiKey)
     {
@@ -152,7 +177,11 @@ public sealed class NuvioApiClient(
     }
 
     private sealed record AuthResponse([property: JsonPropertyName("access_token")] string AccessToken);
-    private sealed record ProfileRow([property: JsonPropertyName("profile_index")] int ProfileIndex);
+    private sealed record ProfileRow(
+        [property: JsonPropertyName("profile_index")] int? ProfileIndex,
+        [property: JsonPropertyName("name")] string? Name,
+        [property: JsonPropertyName("profile_name")] string? ProfileName,
+        [property: JsonPropertyName("display_name")] string? DisplayName);
     private sealed record LibraryRequest(
         [property: JsonPropertyName("p_profile_id")] int ProfileId,
         [property: JsonPropertyName("p_limit")] int Limit,
