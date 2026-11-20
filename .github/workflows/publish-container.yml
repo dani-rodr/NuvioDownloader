@@ -110,6 +110,8 @@ jobs:
         env:
           SOURCE_REVISION: ${{ github.sha }}
         run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           existing="$(git tag --points-at "$SOURCE_REVISION" --list 'v[0-9]*' | sort -V | tail -n 1)"
           if [[ -n "$existing" ]]; then
             bash scripts/validate-release-tag.sh "$existing"
