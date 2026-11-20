@@ -22,28 +22,23 @@ public sealed class AdminAuthenticationTests
     }
 
     [Fact]
-    public void IsSessionValid_RequiresAdministratorRoleAndFutureExpiry()
+    public void IsSessionValid_RequiresAuthenticatedAdministratorRole()
     {
-        var now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
-        var administrator = Principal("Administrator", now.AddMinutes(1));
-        var expired = Principal("Administrator", now.AddSeconds(-1));
-        var otherRole = Principal("User", now.AddMinutes(1));
-        var missingExpiry = new ClaimsPrincipal(new ClaimsIdentity(
-            [new Claim(ClaimTypes.Role, "Administrator")], "test"));
+        var administrator = Principal("Administrator");
+        var otherRole = Principal("User");
+        var unauthenticated = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.Role, "Administrator")]));
 
-        Assert.True(CookieRevalidatingAuthenticationStateProvider.IsSessionValid(administrator, now));
-        Assert.False(CookieRevalidatingAuthenticationStateProvider.IsSessionValid(expired, now));
-        Assert.False(CookieRevalidatingAuthenticationStateProvider.IsSessionValid(otherRole, now));
-        Assert.False(CookieRevalidatingAuthenticationStateProvider.IsSessionValid(missingExpiry, now));
+        Assert.True(CookieRevalidatingAuthenticationStateProvider.IsSessionValid(administrator));
+        Assert.False(CookieRevalidatingAuthenticationStateProvider.IsSessionValid(otherRole));
+        Assert.False(CookieRevalidatingAuthenticationStateProvider.IsSessionValid(unauthenticated));
 
     }
 
-    private static ClaimsPrincipal Principal(string role, DateTimeOffset expiresAt) =>
+    private static ClaimsPrincipal Principal(string role) =>
         new(new ClaimsIdentity(
         [
             new Claim(ClaimTypes.Name, "test-admin"),
-            new Claim(ClaimTypes.Role, role),
-            new Claim(CookieRevalidatingAuthenticationStateProvider.SessionExpiryClaim,
-                expiresAt.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture))
+            new Claim(ClaimTypes.Role, role)
         ], "test"));
 }

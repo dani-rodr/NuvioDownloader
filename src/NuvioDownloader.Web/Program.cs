@@ -35,8 +35,8 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.Cookie.IsEssential = true;
         options.Cookie.SameSite = SameSiteMode.Strict;
         options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-        options.ExpireTimeSpan = TimeSpan.FromHours(8);
-        options.SlidingExpiration = false;
+        options.ExpireTimeSpan = TimeSpan.FromDays(400);
+        options.SlidingExpiration = true;
         options.LoginPath = "/admin/login";
         options.AccessDeniedPath = "/admin/login";
         options.Events.OnRedirectToLogin = context =>

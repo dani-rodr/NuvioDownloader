@@ -49,15 +49,12 @@ public sealed class LoginModel(IConfiguration configuration, IAntiforgery antifo
             return Redirect("/admin/login?invalid=1");
         }
 
-        var expiry = DateTimeOffset.UtcNow.AddHours(8);
         var identity = new ClaimsIdentity([
             new Claim(ClaimTypes.Name, "Administrator"),
-            new Claim(ClaimTypes.Role, "Administrator"),
-            new Claim(CookieRevalidatingAuthenticationStateProvider.SessionExpiryClaim,
-                expiry.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture))
+            new Claim(ClaimTypes.Role, "Administrator")
         ], CookieAuthenticationDefaults.AuthenticationScheme);
         await HttpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity), new AuthenticationProperties
-        { IsPersistent = false, AllowRefresh = false });
+        { IsPersistent = true, AllowRefresh = true });
         return LocalRedirect(AdminLoginSecurity.GetSafeReturnUrl(ReturnUrl));
     }
 
