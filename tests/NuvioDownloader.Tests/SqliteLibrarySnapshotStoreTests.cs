@@ -50,6 +50,52 @@ public sealed class SqliteLibrarySnapshotStoreTests
     }
 
     [Fact]
+    public async Task RunCheckAsync_UsesStoredDetailsOnlyForFetchedMoviesWithMissingMetadata()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var retained = new SavedMovie("id-retained", "tt-retained", "Stored title", "2020",
+            new DateTimeOffset(2020, 1, 2, 0, 0, 0, TimeSpan.Zero),
+            "https://image.tmdb.org/t/p/w500/poster.jpg", "Stored description");
+        var removed = Movie("tt-removed", "Removed title");
+        var nuvio = new FakeNuvio(Movies(retained, removed), Movies(
+            new SavedMovie("tt-retained", "tt-retained", "tt-retained", string.Empty, DateTimeOffset.UnixEpoch, null, null),
+            Movie("tt-added", "Added title")));
+        var store = database.CreateStore(nuvio);
+
+        await store.RunCheckAsync("startup");
+        await store.RunCheckAsync("manual");
+
+        var movies = (await store.GetSnapshotAsync()).Movies;
+        var restored = Assert.Single(movies, movie => movie.ContentId == retained.ContentId);
+        Assert.Equal(retained.Title, restored.Title);
+        Assert.Equal(retained.ReleaseInfo, restored.ReleaseInfo);
+        Assert.Equal(retained.AddedAt, restored.AddedAt);
+        Assert.Equal(retained.PosterUrl, restored.PosterUrl);
+        Assert.Equal(retained.Description, restored.Description);
+        Assert.Contains(movies, movie => movie.ContentId == "tt-added");
+        Assert.DoesNotContain(movies, movie => movie.ContentId == removed.ContentId);
+    }
+
+    [Fact]
+    public async Task RunCheckAsync_DeduplicatesRepeatedMovieRecordsAndRecoversOnNextManualCheck()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var nuvio = new FakeNuvio(new InvalidOperationException("first attempt failed"), Movies(
+            new SavedMovie("tt-duplicate", "tt-duplicate", "tt-duplicate", string.Empty, DateTimeOffset.UnixEpoch, null, null),
+            Movie("tt-duplicate", "Recovered title")));
+        var store = database.CreateStore(nuvio);
+
+        var failed = await store.RunCheckAsync("startup");
+        var recovered = await store.RunCheckAsync("manual");
+
+        Assert.Equal("library-check-failed", failed.SafeError);
+        Assert.Null(recovered.SafeError);
+        Assert.Equal(1, recovered.MovieCount);
+        Assert.Equal("Recovered title", Assert.Single((await store.GetSnapshotAsync()).Movies).Title);
+        Assert.False((await store.GetStatusAsync()).IsChecking);
+    }
+
+    [Fact]
     public async Task AdmitSavedMovieAsync_RequiresMembershipInCurrentCompleteSnapshot()
     {
         await using var database = await TestDatabase.CreateAsync();

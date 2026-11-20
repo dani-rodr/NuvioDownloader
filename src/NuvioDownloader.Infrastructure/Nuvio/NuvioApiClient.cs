@@ -42,7 +42,7 @@ public sealed class NuvioApiClient(
             using var response = await client.SendAsync(request, cancellationToken);
             await EnsureSuccessAsync(response, cancellationToken);
             var rows = await response.Content.ReadFromJsonAsync<List<LibraryRow>>(JsonOptions, cancellationToken)
-                       ?? throw new InvalidOperationException("Nuvio returned an empty library response.");
+                       ?? throw new NuvioLibraryException("invalid-library-response");
 
             foreach (var row in rows)
             {
@@ -51,17 +51,17 @@ public sealed class NuvioApiClient(
                     continue;
                 }
 
-                if (string.IsNullOrWhiteSpace(row.Id) || string.IsNullOrWhiteSpace(row.ContentId) || row.AddedAt is null)
+                if (string.IsNullOrWhiteSpace(row.ContentId))
                 {
-                    throw new InvalidOperationException("A Nuvio movie record is missing its stable ID or saved timestamp.");
+                    throw new NuvioLibraryException("library-item-identity-missing");
                 }
 
                 movies.Add(new SavedMovie(
-                    row.Id,
+                    string.IsNullOrWhiteSpace(row.Id) ? row.ContentId : row.Id,
                     row.ContentId,
                     string.IsNullOrWhiteSpace(row.Name) ? row.ContentId : row.Name,
                     row.ReleaseInfo ?? string.Empty,
-                    DateTimeOffset.FromUnixTimeMilliseconds(row.AddedAt.Value),
+                    ReadAddedAt(row.AddedAt),
                     row.Poster,
                     row.Description));
             }
@@ -91,7 +91,7 @@ public sealed class NuvioApiClient(
         var auth = await response.Content.ReadFromJsonAsync<AuthResponse>(JsonOptions, cancellationToken);
         return !string.IsNullOrWhiteSpace(auth?.AccessToken)
             ? auth.AccessToken
-            : throw new InvalidOperationException("Nuvio authentication response did not contain an access token.");
+            : throw new NuvioLibraryException("nuvio-authentication-invalid-response");
     }
 
     private static async Task<int> GetSingleProfileIndexAsync(
@@ -106,7 +106,7 @@ public sealed class NuvioApiClient(
         var profiles = await response.Content.ReadFromJsonAsync<List<ProfileRow>>(JsonOptions, cancellationToken) ?? [];
         return profiles.Count == 1
             ? profiles[0].ProfileIndex
-            : throw new InvalidOperationException("Set NUVIO_PROFILE_ID because this account has multiple profiles.");
+            : throw new NuvioLibraryException("profile-selection-required");
     }
 
     private static HttpRequestMessage CreateRpcRequest(string path, string token, object body, string apiKey)
@@ -130,13 +130,25 @@ public sealed class NuvioApiClient(
     {
         if (!Uri.TryCreate(settings.ApiBaseUrl, UriKind.Absolute, out var apiUri) || apiUri.Scheme != Uri.UriSchemeHttps)
         {
-            throw new InvalidOperationException("NUVIO_API_BASE_URL must be an absolute HTTPS URL.");
+            throw new NuvioLibraryException("nuvio-configuration-invalid");
         }
 
         if (string.IsNullOrWhiteSpace(settings.ApiKey) || string.IsNullOrWhiteSpace(settings.Email) || string.IsNullOrWhiteSpace(settings.Password))
         {
-            throw new InvalidOperationException("Configure NUVIO_API_KEY, NUVIO_EMAIL, and NUVIO_PASSWORD in .env.");
+            throw new NuvioLibraryException("nuvio-configuration-invalid");
         }
+    }
+
+    public sealed class NuvioLibraryException(string safeCode) : Exception(safeCode)
+    {
+        public string SafeCode { get; } = safeCode;
+    }
+
+    private static DateTimeOffset ReadAddedAt(long? value)
+    {
+        if (value is null) return DateTimeOffset.UnixEpoch;
+        try { return DateTimeOffset.FromUnixTimeMilliseconds(value.Value); }
+        catch (ArgumentOutOfRangeException) { return DateTimeOffset.UnixEpoch; }
     }
 
     private sealed record AuthResponse([property: JsonPropertyName("access_token")] string AccessToken);

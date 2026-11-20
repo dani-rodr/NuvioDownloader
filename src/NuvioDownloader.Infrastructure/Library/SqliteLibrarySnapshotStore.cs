@@ -6,6 +6,7 @@ using System.Text.Json;
 using NuvioDownloader.Core.Abstractions;
 using NuvioDownloader.Core.Logging;
 using NuvioDownloader.Core.Movies;
+using NuvioDownloader.Infrastructure.Nuvio;
 
 namespace NuvioDownloader.Infrastructure.Library;
 
@@ -129,8 +130,7 @@ public sealed class SqliteLibrarySnapshotStore(
             IReadOnlyList<SavedMovie> fetched;
             try
             {
-                fetched = await nuvio.GetSavedMoviesAsync(checkTimeout.Token);
-                Validate(fetched);
+                fetched = NormalizeMovies(await nuvio.GetSavedMoviesAsync(checkTimeout.Token));
             }
             catch (OperationCanceledException) when (applicationToken.IsCancellationRequested)
             {
@@ -149,12 +149,12 @@ public sealed class SqliteLibrarySnapshotStore(
             {
                 var safeError = fetchException switch
                 {
+                    NuvioApiClient.NuvioLibraryException nuvioException => nuvioException.SafeCode,
                     HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } => "nuvio-authentication-failed",
                     HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => "nuvio-rate-limited",
                     HttpRequestException exception when exception.StatusCode is { } status && (int)status >= 500 => "nuvio-service-error",
                     HttpRequestException => "remote-request-failed",
                     JsonException => "invalid-library-response",
-                    InvalidOperationException => "invalid-library-response",
                     _ => "library-check-failed"
                 };
                 logger.LogWarning("Nuvio library check failed at stage {Stage} ({SafeError}, {ExceptionType}, attempt {AttemptId}).",
@@ -177,6 +177,7 @@ public sealed class SqliteLibrarySnapshotStore(
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
             var existingRows = await db.Movies.Where(movie => movie.ProfileGeneration == profile).ToArrayAsync(cancellationToken);
             var existing = existingRows.ToDictionary(movie => movie.ContentId, StringComparer.OrdinalIgnoreCase);
+            Validate(fetched);
             var now = DateTimeOffset.UtcNow;
             var profileState = await db.Profiles.SingleOrDefaultAsync(item => item.ProfileGeneration == profile, cancellationToken);
             var baseline = profileState?.HasSuccessfulSnapshot != true;
@@ -185,12 +186,13 @@ public sealed class SqliteLibrarySnapshotStore(
             {
                 if (existing.TryGetValue(movie.ContentId, out var row))
                 {
-                    row.Id = movie.Id;
-                    row.Title = Limit(movie.Title, 2048);
-                    row.ReleaseInfo = Limit(movie.ReleaseInfo, 256);
-                    row.AddedAt = movie.AddedAt;
-                    row.PosterUrl = SafePoster(movie.PosterUrl, movie.ContentId);
-                    row.Description = LimitNullable(movie.Description, 8192);
+                    if (!string.IsNullOrWhiteSpace(movie.Id) && movie.Id != movie.ContentId) row.Id = Limit(movie.Id, 512);
+                    if (!string.IsNullOrWhiteSpace(movie.Title) && movie.Title != movie.ContentId) row.Title = Limit(movie.Title, 2048);
+                    if (!string.IsNullOrWhiteSpace(movie.ReleaseInfo)) row.ReleaseInfo = Limit(movie.ReleaseInfo, 256);
+                    if (movie.AddedAt != DateTimeOffset.UnixEpoch) row.AddedAt = movie.AddedAt;
+                    var poster = SafePoster(movie.PosterUrl, movie.ContentId);
+                    if (poster is not null) row.PosterUrl = poster;
+                    if (movie.Description is not null) row.Description = LimitNullable(movie.Description, 8192);
                     row.LastSeenAt = now;
                     row.RemovedAt = null;
                     row.IsSaved = true;
@@ -270,7 +272,9 @@ public sealed class SqliteLibrarySnapshotStore(
             }
             catch (Exception persistException)
             {
-                var safeError = stage == "snapshot-write" ? "snapshot-write-failed" : "library-check-failed";
+                var safeError = persistException is NuvioApiClient.NuvioLibraryException nuvioException
+                    ? nuvioException.SafeCode
+                    : stage == "snapshot-write" ? "snapshot-write-failed" : "library-check-failed";
                 logger.LogWarning("Nuvio library check failed at stage {Stage} ({SafeError}, {ExceptionType}, attempt {AttemptId}).",
                     stage, safeError, persistException.GetType().Name, attemptId);
                 await RecordFailureAsync(trigger, profile, started, safeError, applicationToken);
@@ -322,17 +326,48 @@ public sealed class SqliteLibrarySnapshotStore(
 
     private static void Validate(IReadOnlyList<SavedMovie> movies)
     {
-        if (movies.Count > 50_000 || movies.Any(movie => string.IsNullOrWhiteSpace(movie.ContentId)
-            || movie.ContentId.Length > 512 || string.IsNullOrWhiteSpace(movie.Id) || movie.Id.Length > 512
-            || string.IsNullOrWhiteSpace(movie.Title)))
+        if (movies.Count > 50_000)
         {
-            throw new InvalidOperationException("The library response is incomplete or invalid.");
+            throw new NuvioApiClient.NuvioLibraryException("library-item-limit-exceeded");
         }
-        if (movies.Select(movie => movie.ContentId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != movies.Count)
+        if (movies.Any(movie => string.IsNullOrWhiteSpace(movie.ContentId) || movie.ContentId.Length > 512))
         {
-            throw new InvalidOperationException("The library response contains duplicate movie IDs.");
+            throw new NuvioApiClient.NuvioLibraryException("library-item-identity-missing");
         }
     }
+
+    private static IReadOnlyList<SavedMovie> NormalizeMovies(IReadOnlyList<SavedMovie> movies)
+    {
+        var normalized = new Dictionary<string, SavedMovie>(StringComparer.OrdinalIgnoreCase);
+        foreach (var movie in movies)
+        {
+            if (string.IsNullOrWhiteSpace(movie.ContentId))
+            {
+                normalized[string.Empty] = movie;
+                continue;
+            }
+
+            if (!normalized.TryGetValue(movie.ContentId, out var existing))
+            {
+                normalized[movie.ContentId] = movie;
+                continue;
+            }
+
+            normalized[movie.ContentId] = existing with
+            {
+                Id = Prefer(existing.Id, movie.Id),
+                Title = existing.Title == existing.ContentId ? Prefer(movie.Title, existing.Title) : existing.Title,
+                ReleaseInfo = Prefer(existing.ReleaseInfo, movie.ReleaseInfo),
+                AddedAt = existing.AddedAt == DateTimeOffset.UnixEpoch ? movie.AddedAt : existing.AddedAt,
+                PosterUrl = existing.PosterUrl ?? movie.PosterUrl,
+                Description = existing.Description ?? movie.Description
+            };
+        }
+        return normalized.Values.ToArray();
+    }
+
+    private static string Prefer(string? first, string? second) =>
+        !string.IsNullOrWhiteSpace(first) && first != "null" ? first : second ?? string.Empty;
 
     private static SavedMovie ToMovie(LibraryMovieRow row) => new(
         row.Id, row.ContentId, row.Title, row.ReleaseInfo, row.AddedAt,
