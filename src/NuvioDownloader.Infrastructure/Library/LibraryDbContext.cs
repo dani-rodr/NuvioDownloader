@@ -118,6 +118,7 @@ public sealed class LibraryDbContext(DbContextOptions<LibraryDbContext> options,
             entity.Property(row => row.AutoManageSavedMovies).IsRequired();
             entity.Property(row => row.AutoManageEnabledAt).HasConversion(NullableUtcTicksConverter);
             entity.Property(row => row.AutoManageProfileGeneration).HasMaxLength(128);
+            entity.Property(row => row.SelectedNuvioProfileIndex);
         });
         modelBuilder.Entity<ManagedMovieRegistryRow>(entity =>
         {
@@ -331,6 +332,7 @@ internal sealed class ApplicationSettingsRow
     public bool AutoManageSavedMovies { get; set; }
     public DateTimeOffset? AutoManageEnabledAt { get; set; }
     public string? AutoManageProfileGeneration { get; set; }
+    public int? SelectedNuvioProfileIndex { get; set; }
 }
 
 internal sealed class ManagedMovieRegistryRow

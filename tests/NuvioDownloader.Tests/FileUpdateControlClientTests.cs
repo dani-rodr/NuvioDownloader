@@ -181,6 +181,34 @@ public sealed class FileUpdateControlClientTests
         }
     }
 
+    [Fact]
+    public async Task RequestRestartAsync_ExplainsMissingHostSupportWithoutSubmittingUnsupportedRequest()
+    {
+        var root = CreateRoot();
+        try
+        {
+            var inbox = Path.Combine(root, "inbox");
+            Directory.CreateDirectory(inbox);
+            await File.WriteAllTextAsync(Path.Combine(root, "status.json"), JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                helperAvailable = true,
+                restartAvailable = false,
+                status = "UpToDate",
+                updatedAt = DateTimeOffset.UtcNow
+            }));
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => CreateClient(root, inbox).RequestRestartAsync());
+
+            Assert.Contains("does not support safe restart yet", exception.Message, StringComparison.Ordinal);
+            Assert.Empty(Directory.EnumerateFiles(inbox));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static FileUpdateControlClient CreateClient(string root, string? inbox = null) =>
         new(Options.Create(new MaintenanceControlOptions
         {

@@ -12,7 +12,7 @@ public sealed class FileIntegrationCredentialClient(
     private const int MaximumRequestBytes = 32 * 1024;
     private static readonly HashSet<string> AllowedKeys = new(StringComparer.Ordinal)
     {
-        "NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY", "NUVIO_PROFILE_ID",
+        "NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY",
         "AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD"
     };
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -68,7 +68,7 @@ public sealed class FileIntegrationCredentialClient(
                 }
 
                 var changedKeys = changes.Keys.Concat(clear).ToHashSet(StringComparer.Ordinal);
-                var libraryChanged = changedKeys.Overlaps(["NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY", "NUVIO_PROFILE_ID"]);
+                var libraryChanged = changedKeys.Overlaps(["NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY"]);
             var sourcesChanged = changedKeys.Overlaps(["AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD"]);
             generations.BeginCredentialChange(requestId, libraryChanged, sourcesChanged);
                 File.Move(temporary, destination);
@@ -112,11 +112,6 @@ public sealed class FileIntegrationCredentialClient(
                 || value.Any(char.IsControl))
             {
                 throw new InvalidOperationException($"The {key} value is blank, too long, or contains unsupported characters.");
-            }
-            if (key == "NUVIO_PROFILE_ID"
-                && (!int.TryParse(value, out var profileIndex) || profileIndex <= 0))
-            {
-                throw new InvalidOperationException("The selected Nuvio profile is invalid.");
             }
         }
     }

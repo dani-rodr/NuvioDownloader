@@ -6,3 +6,9 @@ public interface INuvioProfileClient
 {
     Task<IReadOnlyList<NuvioProfile>> GetProfilesAsync(CancellationToken cancellationToken = default);
 }
+
+public interface INuvioProfileSelectionStore
+{
+    Task<int?> GetSelectedProfileIndexAsync(CancellationToken cancellationToken = default);
+    Task SetSelectedProfileIndexAsync(int profileIndex, CancellationToken cancellationToken = default);
+}

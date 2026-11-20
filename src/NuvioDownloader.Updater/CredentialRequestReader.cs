@@ -18,7 +18,7 @@ internal static class CredentialRequestReader
     private static readonly Regex FileNamePattern = new(@"^credentials-(?<id>[0-9a-f]{32})\.json$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly HashSet<string> AllowedKeys = new(StringComparer.Ordinal)
     {
-        "NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY", "NUVIO_PROFILE_ID",
+        "NUVIO_EMAIL", "NUVIO_PASSWORD", "NUVIO_API_KEY",
         "AIOSTREAMS_MANIFEST_URL", "AIOSTREAMS_USER_UUID", "AIOSTREAMS_USER_PASSWORD"
     };
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
@@ -93,8 +93,6 @@ internal static class CredentialRequestReader
             if (string.IsNullOrWhiteSpace(value) || value.Length > 4096 || value.Any(char.IsControl))
                 throw new JsonException();
             if (key == "AIOSTREAMS_MANIFEST_URL" && !ValidHttpsUrl(value))
-                throw new JsonException();
-            if (key == "NUVIO_PROFILE_ID" && (!int.TryParse(value, out var profileIndex) || profileIndex <= 0))
                 throw new JsonException();
         }
     }

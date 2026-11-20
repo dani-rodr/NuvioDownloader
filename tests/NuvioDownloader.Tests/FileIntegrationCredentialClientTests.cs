@@ -49,35 +49,6 @@ public sealed class FileIntegrationCredentialClientTests
         }
     }
 
-    [Fact]
-    public async Task SubmitAsync_ProfileSelectionFencesTheLibraryGeneration()
-    {
-        var root = CreateRoot();
-        try
-        {
-            var client = CreateClient(root);
-            var requestId = await client.SubmitAsync(
-                new Dictionary<string, string> { ["NUVIO_PROFILE_ID"] = "3" }, []);
-
-            var payload = await File.ReadAllTextAsync(Path.Combine(root, $"credentials-{requestId}.json"));
-            Assert.Contains("\"NUVIO_PROFILE_ID\":\"3\"", payload, StringComparison.Ordinal);
-            await using var connection = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
-            {
-                DataSource = Path.Combine(root, "nuvio.db"), Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly
-            }.ToString());
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText = "SELECT StateJson FROM CacheGenerationState WHERE Id = 1;";
-            var state = (string)(await command.ExecuteScalarAsync())!;
-            using var generations = JsonDocument.Parse(state);
-            Assert.NotEqual("profile-v1", generations.RootElement.GetProperty("ProfileGeneration").GetString());
-        }
-        finally
-        {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-            Directory.Delete(root, recursive: true);
-        }
-    }
 
     [Theory]
     [InlineData("ADMIN_PASSWORD", "must-not-be-allowed")]

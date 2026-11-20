@@ -96,6 +96,22 @@ public sealed class SqliteLibrarySnapshotStoreTests
     }
 
     [Fact]
+    public async Task NuvioProfileSelection_IsSavedInSqliteAndRotatesTheLibraryScopeWithoutRestart()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var selection = database.CreateProfileSelectionStore();
+        var initialGeneration = database.Generations.Current.ProfileGeneration;
+
+        await selection.SetSelectedProfileIndexAsync(1);
+
+        Assert.Equal(1, await selection.GetSelectedProfileIndexAsync());
+        Assert.NotEqual(initialGeneration, database.Generations.Current.ProfileGeneration);
+        var generationAfterChange = database.Generations.Current.ProfileGeneration;
+        await selection.SetSelectedProfileIndexAsync(1);
+        Assert.Equal(generationAfterChange, database.Generations.Current.ProfileGeneration);
+    }
+
+    [Fact]
     public async Task AdmitSavedMovieAsync_RequiresMembershipInCurrentCompleteSnapshot()
     {
         await using var database = await TestDatabase.CreateAsync();
@@ -280,7 +296,7 @@ public sealed class SqliteLibrarySnapshotStoreTests
             {
                 await connection.OpenAsync();
                 await using var command = connection.CreateCommand();
-                command.CommandText = "PRAGMA user_version = 3;";
+                command.CommandText = "PRAGMA user_version = 4;";
                 await command.ExecuteNonQueryAsync();
             }
             var options = new DbContextOptionsBuilder<LibraryDbContext>().UseSqlite(connectionString).Options;
@@ -404,7 +420,7 @@ public sealed class SqliteLibrarySnapshotStoreTests
             await verify.OpenAsync();
             await using var command = verify.CreateCommand();
             command.CommandText = "PRAGMA user_version;";
-            Assert.Equal(2L, (long)(await command.ExecuteScalarAsync())!);
+            Assert.Equal(3L, (long)(await command.ExecuteScalarAsync())!);
             command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'InitialSourceChecks';";
             Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
             command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('ApplicationSettings', 'ManagedMovieRegistry', 'DownloadRecovery', 'ApplicationEvents', 'UpdateOperations', 'LegacyStateImports');";
@@ -504,6 +520,14 @@ public sealed class SqliteLibrarySnapshotStoreTests
             return new TestDatabase(directory, generations, factory);
         }
 
+        private readonly LibraryProfileSelectionGate _profileGate = new();
+
+        public SqliteNuvioProfileSelectionStore CreateProfileSelectionStore() => new(
+            factory,
+            Options.Create(new NuvioDownloader.Infrastructure.Configuration.NuvioOptions()),
+            generations,
+            _profileGate);
+
         public SqliteLibrarySnapshotStore CreateStore(INuvioLibraryClient nuvio, IApplicationEventLog? eventLog = null,
             TimeSpan? checkTimeout = null) => new(
             factory,
@@ -513,7 +537,8 @@ public sealed class SqliteLibrarySnapshotStoreTests
             new TestApplicationLifetime(),
             NullLogger<SqliteLibrarySnapshotStore>.Instance,
             eventLog,
-            checkTimeout);
+            checkTimeout,
+            _profileGate);
 
         public ValueTask DisposeAsync()
         {

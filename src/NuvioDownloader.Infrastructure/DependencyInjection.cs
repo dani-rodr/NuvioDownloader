@@ -103,6 +103,8 @@ public static class DependencyInjection
         services.AddHttpClient("jellyfin", client => client.Timeout = TimeSpan.FromSeconds(30))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
+        services.AddSingleton<LibraryProfileSelectionGate>();
+        services.AddSingleton<INuvioProfileSelectionStore, SqliteNuvioProfileSelectionStore>();
         services.AddSingleton<NuvioApiClient>();
         services.AddSingleton<INuvioLibraryClient>(provider => provider.GetRequiredService<NuvioApiClient>());
         services.AddSingleton<INuvioProfileClient>(provider => provider.GetRequiredService<NuvioApiClient>());

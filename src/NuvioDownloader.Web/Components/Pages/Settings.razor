@@ -7,6 +7,8 @@
 @inject NuvioDownloader.Core.Settings.IUpdateControlClient UpdateControl
 @inject NuvioDownloader.Core.Settings.IIntegrationCredentialClient CredentialControl
 @inject NuvioDownloader.Core.Abstractions.INuvioProfileClient NuvioProfiles
+@inject NuvioDownloader.Core.Abstractions.INuvioProfileSelectionStore NuvioProfileSelection
+@inject NuvioDownloader.Core.Abstractions.ILibrarySnapshotStore LibrarySnapshots
 @inject NuvioDownloader.Core.Abstractions.ILibraryCheckPreferencesStore LibraryCheckPreferences
 @inject NuvioDownloader.Core.Jellyfin.IJellyfinLibrary Jellyfin
 @inject NuvioDownloader.Core.Jellyfin.IJellyfinConfigurationStore JellyfinConfiguration
@@ -130,11 +132,11 @@
                             <option value="@profile.Index">@profile.Name (profile @profile.Index)</option>
                         }
                     </select>
-                    <button class="btn btn-primary" @onclick="SaveNuvioProfileAsync" disabled="@(_savingProfile || !IsSecureAdminSession() || !_status.CredentialEditorAvailable || _selectedProfileIndex is null)">@(_savingProfile ? "Queueing…" : "Save profile")</button>
+                    <button class="btn btn-primary" @onclick="SaveNuvioProfileAsync" disabled="@(_savingProfile || !IsSecureAdminSession() || _selectedProfileIndex is null)">@(_savingProfile ? "Saving…" : "Save profile")</button>
                 }
             </div>
             @if (_profileMessage is not null) { <p class="small mt-2 mb-0" role="status">@_profileMessage</p> }
-            <p class="small muted mt-2 mb-0">Changing the profile invalidates the previous Nuvio library cache and queues the safe configuration helper. The app will restart when the change is applied.</p>
+            <p class="small muted mt-2 mb-0">The selected profile is saved in the application database. Saving it invalidates the previous profile cache and immediately checks Nuvio; no restart is needed.</p>
         </div>
     </section>
     <section class="settings-card">
@@ -236,10 +238,10 @@
         <div class="settings-content">
             <h2 class="h5">Recovery</h2>
             <p class="small">Last resort: safely restart the application without changing its image or configuration. Queued and active downloads/source checks are cancelled; cleanup and file operations must finish first.</p>
-            <button class="btn btn-outline-danger" @onclick="RequestRestartAsync" disabled="@(!_status.HelperAvailable || !_status.RestartAvailable || _checking || !IsSecureAdminSession())">
+            <button class="btn btn-outline-danger" @onclick="RequestRestartAsync" disabled="@(_checking || !IsSecureAdminSession())">
                 Restart application
             </button>
-            <p class="small muted mt-2 mb-0">If active work does not become idle, the updater will defer the restart instead of force-stopping it. @if (!_status.RestartAvailable) { <span>Install the current verified updater artifact to enable this action.</span> }</p>
+            <p class="small muted mt-2 mb-0">If active work does not become idle, the updater will defer the restart instead of force-stopping it. @if (!_status.RestartAvailable) { <span>The button remains available, but this host updater does not yet advertise safe-restart support; clicking it will explain the prerequisite without submitting an unsupported request.</span> }</p>
         </div>
     </section>
 </section>
@@ -281,8 +283,7 @@
     protected override async Task OnInitializedAsync()
     {
         _ = await SettingsStore.ReadAsync();
-        _configuredProfileIndex = int.TryParse(Configuration["NUVIO_PROFILE_ID"], out var configuredProfile) && configuredProfile > 0
-            ? configuredProfile : null;
+        _configuredProfileIndex = await NuvioProfileSelection.GetSelectedProfileIndexAsync();
         try
         {
             _libraryCheckInterval = await LibraryCheckPreferences.GetIntervalMinutesAsync();
@@ -353,17 +354,23 @@
     {
         if (!IsSecureAdminSession() || _savingProfile || _selectedProfileIndex is not { } selected) return;
         _savingProfile = true;
-        _profileMessage = null;
+        _profileMessage = "Saving the selected profile and refreshing the library…";
         try
         {
-            await CredentialControl.SubmitAsync(
-                new Dictionary<string, string>(StringComparer.Ordinal) { ["NUVIO_PROFILE_ID"] = selected.ToString(System.Globalization.CultureInfo.InvariantCulture) },
-                Array.Empty<string>());
-            _profileMessage = "Profile change queued. The library will refresh after the helper applies it and the app restarts.";
+            await NuvioProfileSelection.SetSelectedProfileIndexAsync(selected);
+            _configuredProfileIndex = selected;
+            var check = await LibrarySnapshots.RunCheckAsync("manual");
+            _profileMessage = check.SafeError is null
+                ? $"Profile {selected} is saved and the library refreshed ({check.MovieCount} movies)."
+                : $"Profile {selected} is saved, but the library check failed ({check.SafeError}). The last complete snapshot is preserved; try Check Nuvio now again.";
         }
         catch (InvalidOperationException exception)
         {
             _profileMessage = exception.Message;
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateException)
+        {
+            _profileMessage = "The selected profile could not be saved to the application database.";
         }
         finally
         {
@@ -566,7 +573,7 @@
 
     private async Task RequestRestartAsync()
     {
-        if (!IsSecureAdminSession() || !_status.HelperAvailable || _checking) return;
+        if (!IsSecureAdminSession() || _checking) return;
         bool confirmed;
         try
         {

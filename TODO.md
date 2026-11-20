@@ -57,6 +57,7 @@
 
 ## SQLite library cache and history
 
+- [x] Persist the selected Nuvio profile index in SQLite, use it for each runtime library fetch, rotate the opaque library scope on change, and immediately refresh without editing `.env` or restarting.
 - [x] Add a Settings Nuvio profile selector that lists safe profile names/indices and applies the selected index through the restricted helper; invalidate the previous profile generation and link to the selector from the library profile error.
 - [x] Add versioned SQLite schema for scoped library snapshots, check runs, changes, safe size summaries, and cache preferences; reject unsupported newer DB schemas.
 - [x] Render cached Nuvio movies and locally managed movies without a remote request on page navigation; keep removed local files accessible.
@@ -73,6 +74,7 @@
 
 ## Stable updater and remaining application state migration
 
+- [x] Keep the Settings restart action visible and clickable when the installed helper does not advertise restart support; return a clear prerequisite message without submitting an unsupported operation. Restart execution still requires a capable host helper.
 - [x] Automatically assign and publish the next patch release on tested code-changing pushes to `master`; serialize release assignment and reuse a tag when rerunning the same commit.
 - [x] Install and activate the C# updater as the sole image updater and credential-change handler; retire the Python image-update path in the coordinated cutover. The restricted SQLite recovery backup was verified before rollout.
 - [x] Keep Settings update checks manifest-only (no image-layer pulls), correlate completion with the submitted request, bound registry checks, and report pending/write failures distinctly.

@@ -113,8 +113,10 @@ public sealed class FileUpdateControlClient(IOptions<MaintenanceControlOptions> 
     public async Task<string> RequestRestartAsync(CancellationToken cancellationToken = default)
     {
         var status = await ReadStatusAsync(cancellationToken);
-        if (!status.HelperAvailable || !status.RestartAvailable)
-            throw new InvalidOperationException("The installed updater does not report restart support.");
+        if (!status.HelperAvailable)
+            throw new InvalidOperationException("The host updater is not available; no restart was requested.");
+        if (!status.RestartAvailable)
+            throw new InvalidOperationException("The installed host updater does not support safe restart yet. Install the current verified updater; no unsupported request was submitted.");
         if (status.Status is "Preparing" or "CancellingWork" or "Downloading" or "Installing" or "Restarting" or "Draining")
             throw new InvalidOperationException("The updater is already handling another maintenance operation.");
         return await RequestOperationAsync("RestartNow", null, cancellationToken);

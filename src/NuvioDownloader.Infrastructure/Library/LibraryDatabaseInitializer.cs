@@ -10,7 +10,7 @@ public sealed class LibraryDatabaseInitializer(
     IOptions<LibraryCheckOptions> checkOptions,
     ILogger<LibraryDatabaseInitializer> logger) : IHostedService
 {
-    private const int SchemaVersion = 2;
+    private const int SchemaVersion = 3;
     private const string InitialMigration = "20261115000100_InitialCacheSchema";
 
     public async Task StartAsync(CancellationToken cancellationToken)

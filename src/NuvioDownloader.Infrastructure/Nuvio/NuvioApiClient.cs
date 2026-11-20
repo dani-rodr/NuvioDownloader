@@ -11,7 +11,8 @@ namespace NuvioDownloader.Infrastructure.Nuvio;
 
 public sealed class NuvioApiClient(
     IHttpClientFactory httpClientFactory,
-    IOptions<NuvioOptions> options) : INuvioLibraryClient, INuvioProfileClient
+    IOptions<NuvioOptions> options,
+    INuvioProfileSelectionStore? profileSelection = null) : INuvioLibraryClient, INuvioProfileClient
 {
     public const string HttpClientName = "nuvio";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
@@ -27,7 +28,9 @@ public sealed class NuvioApiClient(
         var client = httpClientFactory.CreateClient(HttpClientName);
         client.BaseAddress = new Uri(settings.ApiBaseUrl.TrimEnd('/') + "/");
         var token = await SignInAsync(client, settings, cancellationToken);
-        var profileIndex = settings.ProfileIndex;
+        var profileIndex = profileSelection is null
+            ? settings.ProfileIndex
+            : await profileSelection.GetSelectedProfileIndexAsync(cancellationToken);
         if (profileIndex is null)
         {
             var profiles = await FetchProfilesAsync(client, settings, token, cancellationToken);

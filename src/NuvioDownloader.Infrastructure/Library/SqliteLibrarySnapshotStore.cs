@@ -18,11 +18,13 @@ public sealed class SqliteLibrarySnapshotStore(
     IHostApplicationLifetime lifetime,
     ILogger<SqliteLibrarySnapshotStore> logger,
     IApplicationEventLog? eventLog = null,
-    TimeSpan? checkTimeout = null) : ILibrarySnapshotStore
+    TimeSpan? checkTimeout = null,
+    LibraryProfileSelectionGate? profileSelectionGate = null) : ILibrarySnapshotStore
 {
     private readonly TimeSpan _checkTimeout = checkTimeout ?? TimeSpan.FromMinutes(10);
     private readonly object _checkSync = new();
     private readonly SemaphoreSlim _snapshotAdmissionGate = new(1, 1);
+    private readonly LibraryProfileSelectionGate _profileSelectionGate = profileSelectionGate ?? new LibraryProfileSelectionGate();
     private Task<LibraryCheckStatus>? _activeCheck;
     private volatile bool _checking;
 
@@ -111,6 +113,7 @@ public sealed class SqliteLibrarySnapshotStore(
 
     private async Task<LibraryCheckStatus> RunCheckCoreAsync(string trigger, CancellationToken cancellationToken)
     {
+        await _profileSelectionGate.WaitAsync(cancellationToken);
         try
         {
             if (!generations.IsLibraryTrusted) return PendingCredentialStatus();
@@ -294,6 +297,7 @@ public sealed class SqliteLibrarySnapshotStore(
         finally
         {
             _checking = false;
+            _profileSelectionGate.Release();
         }
     }
 
